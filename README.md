@@ -1,0 +1,551 @@
+# KILN Backend
+
+JSON REST API for the KILN studio website. It stores contact-form inquiries in
+PostgreSQL, emails the studio about each new inquiry, and gives authenticated
+administrators an API to review and manage inquiries.
+
+The website itself lives next to this folder in `../kiln-next` (Next.js 15).
+
+---
+
+## Contents
+
+1. [Architecture](#architecture)
+2. [Requirements](#requirements)
+3. [Setup on Windows (Git Bash)](#setup-on-windows-git-bash)
+4. [PostgreSQL setup](#postgresql-setup)
+5. [Environment variables](#environment-variables)
+6. [Database setup and migrations](#database-setup-and-migrations)
+7. [Creating an admin account](#creating-an-admin-account)
+8. [Running the backend and the website together](#running-the-backend-and-the-website-together)
+9. [API reference](#api-reference)
+10. [Email notifications](#email-notifications)
+11. [Security](#security)
+12. [Testing and code checks](#testing-and-code-checks)
+13. [Production deployment](#production-deployment)
+14. [Troubleshooting](#troubleshooting)
+
+---
+
+## Architecture
+
+```
+Browser ──> kiln-next (Next.js, :3000) ──fetch──> kiln-backend (Rails API, :3001) ──> PostgreSQL (:5432)
+                                                        │
+                                                        └──> Action Mailer (tmp/mails in dev, SMTP in production)
+```
+
+- **Rails 8.1, API-only mode.** No views or sessions/cookies; every response is JSON.
+- **PostgreSQL** for all data. Database settings come from environment variables.
+- **Versioned REST API** under `/api/v1`.
+- **Admin authentication** with bcrypt passwords and random Bearer tokens. Only a
+  SHA-256 digest of each token is stored; tokens expire and can be revoked.
+- **Rate limiting** with Rails 8's built-in `rate_limit`.
+- **Email** with Action Mailer, sent in the background with Active Job
+  (in-process `:async` in development, Solid Queue in production).
+- **Strict CORS** with `rack-cors`: only the origins you configure may call `/api/*`.
+
+Main folders:
+
+| Path | Contents |
+| --- | --- |
+| `app/models` | `Inquiry`, `AdminUser`, `AdminSession` (validations, normalization, token handling) |
+| `app/controllers/api/v1` | Public `InquiriesController` |
+| `app/controllers/api/v1/admin` | `BaseController` (auth), `SessionsController`, `InquiriesController` |
+| `app/controllers/concerns` | `ApiResponses` (JSON envelope + error handling), `RateLimited` |
+| `app/mailers`, `app/views/inquiry_mailer` | New-inquiry notification email (text + HTML) |
+| `config/initializers/cors.rb` | Strict CORS configuration |
+| `db/migrate`, `db/schema.rb` | Database schema |
+| `lib/tasks/admin.rake` | `admin:create`, `admin:prune_sessions` |
+| `test/` | Model, mailer and API (integration) tests |
+
+### Data model
+
+| Table | Key columns | Notes |
+| --- | --- | --- |
+| `inquiries` | `name`, `email`, `phone`, `company`, `service`, `budget`, `message`, `status`, `ip_address`, `user_agent`, `read_at`, `archived_at` | `status` is `pending`, `read` or `archived` (database check constraint). Indexed on `status`, `created_at`, `email`. |
+| `admin_users` | `email`, `password_digest`, `name`, `role` | Email unique regardless of case (index on `lower(email)`). `role` is `admin` or `owner`. |
+| `admin_sessions` | `admin_user_id`, `token_digest`, `expires_at`, `last_used_at`, `ip_address`, `user_agent` | Belongs to an admin user (foreign key, `ON DELETE CASCADE`, deferrable). `token_digest` is unique. |
+
+---
+
+## Requirements
+
+| Software | Version used | Notes |
+| --- | --- | --- |
+| Ruby | 4.0.x (see `.ruby-version`) | **Use 4.0.10 or later** for anything public (see [Security](#security)). On Windows use [RubyInstaller](https://rubyinstaller.org/) with the MSYS2 Devkit (needed to build native gems such as `bcrypt`). |
+| Bundler | 4.x | Ships with Ruby. |
+| PostgreSQL | 18 | The Windows installer from postgresql.org; adds the `postgresql-x64-18` service. |
+| Git for Windows | any recent | Provides Git Bash, used for all commands below. |
+| Node.js / npm | 24 / 12 | Only for the frontend (`../kiln-next`). |
+
+Check what you have:
+
+```bash
+ruby -v
+bundle -v
+psql --version
+node -v && npm -v
+```
+
+If `psql` is not found, add `C:\Program Files\PostgreSQL\18\bin` to your Windows `PATH`
+and open a new Git Bash window.
+
+---
+
+## Setup on Windows (Git Bash)
+
+```bash
+cd ~/Desktop/AI_Web_Projects/Project_01/kiln-backend
+bundle install
+cp .env.example .env        # then edit .env (see "Environment variables")
+```
+
+`.env` is ignored by Git. Never commit it.
+
+---
+
+## PostgreSQL setup
+
+1. Make sure the PostgreSQL service is running:
+
+   ```bash
+   sc query postgresql-x64-18        # STATE should be RUNNING
+   pg_isready -h localhost -p 5432   # "accepting connections"
+   ```
+
+2. Create a dedicated database role for the app (once). Connect as the `postgres`
+   superuser and create a role that can log in and create databases. Choose your own
+   password; it is typed at the prompt, not on the command line:
+
+   ```bash
+   psql -U postgres -h localhost -c "CREATE ROLE kiln WITH LOGIN CREATEDB;"
+   psql -U postgres -h localhost -c "\password kiln"
+   ```
+
+3. Check that the role can connect:
+
+   ```bash
+   psql -U kiln -h localhost -d postgres -c "SELECT 1;"
+   ```
+
+4. Put the same user name and password into `.env` (`DB_USERNAME`, `DB_PASSWORD`).
+
+The app role does **not** need superuser rights. Keep `pg_hba.conf` on
+`scram-sha-256`; never switch it to `trust`.
+
+---
+
+## Environment variables
+
+Copy `.env.example` to `.env` and fill in your own values. `dotenv-rails` loads `.env`
+in development and test only; in production set real environment variables.
+
+> **Quoting:** if a value contains `#` or `$`, wrap it in single quotes,
+> e.g. `DB_PASSWORD='...'`. An unquoted `#` starts a comment and silently cuts the value.
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `DB_HOST` | no | `localhost` | PostgreSQL host |
+| `DB_PORT` | no | `5432` | PostgreSQL port |
+| `DB_USERNAME` | yes | `postgres` | Database role (e.g. `kiln`) |
+| `DB_PASSWORD` | yes | (none) | Password of that role |
+| `PORT` | no | `3001` | Port the API listens on |
+| `CORS_ALLOWED_ORIGINS` | production: yes | `http://localhost:3000` in dev/test | Comma-separated list of website origins allowed to call the API. The app refuses to boot in production without it. |
+| `ADMIN_SESSION_TTL_HOURS` | no | `12` | How long an admin login token is valid |
+| `ADMIN_NOTIFICATION_EMAIL` | no | (none) | Where new-inquiry emails go. Empty = no emails. |
+| `MAIL_FROM` | no | `KILN Website <no-reply@APP_HOST or localhost>` | Sender of notification emails |
+| `SMTP_ADDRESS` | production: yes | (none) | SMTP server. Empty in development = emails saved to `tmp/mails`. |
+| `SMTP_PORT` | no | `587` | SMTP port |
+| `SMTP_DOMAIN` | no | (none) | HELO domain |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | usually | (none) | SMTP login |
+| `SMTP_AUTHENTICATION` | no | `plain` | `plain`, `login` or `cram_md5` (only used when a username is set) |
+| `SMTP_ENABLE_STARTTLS` | no | `true` | Use STARTTLS |
+| `APP_HOST` | production | (none) | Public host name of the API, e.g. `api.example.com` |
+
+Production also needs `RAILS_MASTER_KEY` (or `SECRET_KEY_BASE`) and
+`KILN_BACKEND_DATABASE_PASSWORD` (see [Production deployment](#production-deployment)).
+
+To check that Rails sees your database settings **without printing the password**:
+
+```bash
+bin/rails runner 'c = ActiveRecord::Base.connection_db_config.configuration_hash; puts c.except(:password).inspect; puts "password set: #{c[:password].present?}"'
+```
+
+---
+
+## Database setup and migrations
+
+```bash
+bin/rails db:prepare        # creates kiln_backend_development + kiln_backend_test if needed, then migrates
+bin/rails db:migrate        # apply new migrations
+bin/rails db:migrate:status # list migrations and whether they ran
+bin/rails db:test:prepare   # reload the test database schema
+```
+
+If `db:prepare` fails with "server closed the connection unexpectedly" on a brand-new
+machine, create the databases explicitly first (see [Troubleshooting](#troubleshooting)):
+
+```bash
+bin/rails db:create
+bin/rails db:prepare
+```
+
+---
+
+## Creating an admin account
+
+There is no public registration. Create administrators from the command line. Pick your
+own password (at least 12 characters) and keep the single quotes around it:
+
+```bash
+ADMIN_EMAIL=you@example.com ADMIN_NAME="Your Name" ADMIN_ROLE=owner ADMIN_PASSWORD='choose-a-long-password' bin/rails admin:create
+```
+
+The command prints only the email and role. Afterwards, clear the command from your shell
+history, because it contained the password:
+
+```bash
+history -c && rm -f ~/.bash_history
+```
+
+Remove expired login sessions at any time (safe to run on a schedule):
+
+```bash
+bin/rails admin:prune_sessions
+```
+
+---
+
+## Running the backend and the website together
+
+Use two Git Bash windows.
+
+**Window 1: backend (http://localhost:3001)**
+
+```bash
+cd ~/Desktop/AI_Web_Projects/Project_01/kiln-backend
+bin/rails server
+```
+
+Check it: open http://localhost:3001/up (a green page means the app booted).
+
+**Window 2: website (http://localhost:3000)**
+
+```bash
+cd ~/Desktop/AI_Web_Projects/Project_01/kiln-next
+npm install                 # first time only
+cp .env.example .env.local  # first time only (NEXT_PUBLIC_API_URL=http://localhost:3001)
+npm run dev
+```
+
+Open http://localhost:3000 and use the contact form. Stop either server with `Ctrl+C`.
+
+---
+
+## API reference
+
+Base URL (development): `http://localhost:3001/api/v1`. All requests and responses are JSON.
+
+### Response format
+
+Success:
+
+```json
+{ "data": { ... }, "meta": { ... } }
+```
+
+`meta` is present only on paginated lists.
+
+Error:
+
+```json
+{ "error": { "code": "validation_failed", "message": "Some fields are invalid.", "details": { "email": ["Email is not a valid email address"] } } }
+```
+
+| HTTP | `code` | When |
+| --- | --- | --- |
+| 400 | `bad_request` | Malformed JSON or missing parameter |
+| 401 | `unauthorized` | Missing, invalid or expired admin token |
+| 401 | `invalid_credentials` | Wrong email or password at login (same answer for both) |
+| 404 | `not_found` | Unknown record |
+| 413 | `payload_too_large` | Request body over 64 KB |
+| 422 | `validation_failed` | Invalid input; `details` lists messages per field |
+| 429 | `rate_limited` | Too many requests; see the `Retry-After` header (seconds) |
+| 500 | `internal_error` | Unexpected error (production hides the details) |
+
+### Health check
+
+`GET /up` returns 200 when the app boots.
+
+### Public: submit an inquiry
+
+`POST /api/v1/inquiries`
+
+```json
+{
+  "name": "Jane Doe",
+  "email": "jane@example.com",
+  "company": "Acme",
+  "service": "Website",
+  "message": "We would like a new website for our studio.",
+  "website": "",
+  "started_at": 1765130000000
+}
+```
+
+| Field | Rules |
+| --- | --- |
+| `name` | required, 2 to 100 characters |
+| `email` | required, valid address, max 254 |
+| `message` | required, 10 to 5000 characters, at most 3 links |
+| `phone` | optional, digits, spaces and `+ - ( ) .`, 6 to 30 characters |
+| `company` | optional, max 150 |
+| `service` | optional, one of `Brand identity`, `Website`, `Product design`, `Something else` |
+| `budget` | optional, max 50 |
+| `website` | honeypot: must be empty (bots fill it in) |
+| `started_at` | optional, milliseconds since epoch when the form was shown |
+
+The fields may also be nested under `"inquiry": { ... }`. Any other field (for example
+`status`) is ignored.
+
+Response `201 Created`:
+
+```json
+{ "data": { "status": "received", "created_at": "2026-12-07T19:35:59.736Z" } }
+```
+
+Submissions that fill the honeypot or arrive less than 3 seconds after `started_at` get
+the same `201` response but are not stored. Rate limits: 5 per 10 minutes and 20 per
+day per IP address.
+
+### Admin: log in
+
+`POST /api/v1/admin/session` (rate limit: 5 attempts per minute per IP)
+
+```json
+{ "email": "you@example.com", "password": "your-password" }
+```
+
+Response `201 Created`:
+
+```json
+{
+  "data": {
+    "token": "<random token, shown only once>",
+    "expires_at": "2026-12-08T07:00:00.000Z",
+    "admin": { "id": 1, "email": "you@example.com", "name": "Your Name", "role": "owner" }
+  }
+}
+```
+
+Send the token on every admin request:
+
+```
+Authorization: Bearer <token>
+```
+
+### Admin: check the current session
+
+`GET /api/v1/admin/session` returns `200` with `{ "data": { "expires_at": "...", "admin": { ... } } }`.
+
+### Admin: log out
+
+`DELETE /api/v1/admin/session` returns `204 No Content`. The token stops working immediately.
+
+### Admin: list inquiries
+
+`GET /api/v1/admin/inquiries?q=acme&status=pending&page=1&per_page=20`
+
+| Parameter | Meaning |
+| --- | --- |
+| `q` | Search in name, email, company and message (case-insensitive) |
+| `status` | `pending`, `read`, `archived` or `all`. Without it, archived inquiries are hidden. |
+| `page` | Page number, default 1 |
+| `per_page` | Default 20, maximum 100 |
+
+Response `200 OK` (newest first):
+
+```json
+{
+  "data": [
+    {
+      "id": 1, "name": "Jane Doe", "email": "jane@example.com", "phone": null,
+      "company": "Acme", "service": "Website", "budget": null,
+      "message": "We would like a new website for our studio.",
+      "status": "pending", "read_at": null, "archived_at": null,
+      "created_at": "2026-12-07T19:35:59.736Z", "updated_at": "2026-12-07T19:35:59.736Z"
+    }
+  ],
+  "meta": { "page": 1, "per_page": 20, "total_count": 1, "total_pages": 1 }
+}
+```
+
+### Admin: change an inquiry's status
+
+`PATCH /api/v1/admin/inquiries/:id`
+
+```json
+{ "status": "read" }
+```
+
+`read` sets `read_at`, `archived` sets `archived_at`, and `pending` clears both (mark as
+unread). Returns `200` with the updated inquiry, `422` for an unknown status, `404` for an
+unknown id.
+
+### Trying the admin API from Git Bash
+
+Type your own credentials in your terminal. Don't paste tokens into chats or tickets.
+
+```bash
+curl -s -X POST http://localhost:3001/api/v1/admin/session \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"your-password"}'
+
+TOKEN=paste-the-token-here
+curl -s http://localhost:3001/api/v1/admin/inquiries -H "Authorization: Bearer $TOKEN"
+curl -s -X PATCH http://localhost:3001/api/v1/admin/inquiries/1 \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"status":"archived"}'
+curl -s -X DELETE http://localhost:3001/api/v1/admin/session -H "Authorization: Bearer $TOKEN"
+```
+
+---
+
+## Email notifications
+
+When a real inquiry is saved, the API queues an email to `ADMIN_NOTIFICATION_EMAIL`:
+
+- Subject `New inquiry from <name>`, reply-to set to the visitor's address.
+- Contains the submitted fields and the time received. HTML is escaped; the visitor's IP
+  address and browser are never included.
+- Spam drops and invalid submissions send nothing.
+- If `ADMIN_NOTIFICATION_EMAIL` is empty, the email is skipped and a warning is logged.
+- Email problems never change the API response: the inquiry is saved and the visitor sees
+  success either way.
+
+| Environment | Delivery |
+| --- | --- |
+| development, `SMTP_ADDRESS` empty | Written as files to `tmp/mails/` (open them with any text editor or mail client) |
+| development, `SMTP_*` set | Sent through your SMTP server |
+| test | Captured in memory |
+| production | SMTP. Errors are raised inside the background job and logged; Solid Queue keeps failed jobs. |
+
+---
+
+## Security
+
+- **Ruby version: upgrade before production.** Ruby 4.0.0 through 4.0.9 are affected by
+  memory-safety bugs in Regexp and String case conversion that can lead to remote code
+  execution (tracked publicly as CVE-2026-132825 "Ruby2Shell"; the Ruby advisory lists
+  them by GitHub advisory IDs such as GHSA-34m4-m9fh-gqp5). **Use Ruby 4.0.10 or later
+  for any public deployment.** Official advisory:
+  https://www.ruby-lang.org/en/news/2026/11/18/multiple-vulnerabilities-in-regexp-and-string/
+  After upgrading, update `.ruby-version`, then run `bundle install` and the test suite.
+- **Secrets** live only in environment variables (`.env` locally, the host's secret store
+  in production). `.env`, `.env.*` (except `.env.example`) and `config/*.key` are ignored by Git.
+- **Passwords** are hashed with bcrypt (`has_secure_password`), minimum 12 characters.
+  Login uses `authenticate_by`, which takes the same time for unknown emails and wrong
+  passwords, and both return the same error.
+- **Admin tokens** are 32 random bytes from `SecureRandom`; only their SHA-256 digest is
+  stored. They expire (`ADMIN_SESSION_TTL_HOURS`) and logout deletes them.
+- **Rate limits:** inquiries 5 / 10 min and 20 / day per IP; login 5 / min per IP; admin
+  API 300 / 5 min per token. Counters are kept in memory in development and in Solid
+  Cache in production (shared between processes).
+- **Spam protection:** honeypot field, minimum fill time, link limit.
+- **Input handling:** strong parameters (allow-list), whitespace and control characters
+  stripped, emails lowercased, length/format validation plus database constraints, LIKE
+  wildcards escaped in search, bound SQL parameters.
+- **Responses and logs** never contain password digests, token digests or user agents.
+  Logs filter `password`, `token`, `authorization`, `email` and other sensitive keys.
+  Production error responses hide internal details.
+- **CORS** allows only the origins in `CORS_ALLOWED_ORIGINS`, only for `/api/*`.
+- Run `bin/brakeman` and `bin/bundler-audit` regularly.
+
+---
+
+## Testing and code checks
+
+```bash
+bin/rails test              # whole suite (models, mailers, API)
+bin/rails test test/models  # one folder
+bin/rails test test/integration/inquiries_api_test.rb
+bin/rubocop                 # style (rubocop-rails-omakase)
+bin/brakeman --no-pager     # security static analysis
+bin/bundler-audit           # known-vulnerable gems
+```
+
+The tests use the `kiln_backend_test` database and never send real email.
+
+---
+
+## Production deployment
+
+This repository includes the Rails-generated `Dockerfile`. A typical deployment:
+
+1. **Ruby 4.0.10 or later** (see [Security](#security)).
+2. **PostgreSQL** with a role `kiln_backend` and three databases:
+   `kiln_backend_production`, `kiln_backend_production_cache`,
+   `kiln_backend_production_queue` (see `config/database.yml`).
+3. **Environment variables** (set in your hosting provider, never in files in the repo):
+   - `RAILS_ENV=production`
+   - `RAILS_MASTER_KEY` (content of `config/master.key`; keep it secret)
+   - `DB_HOST`, `DB_PORT`, `KILN_BACKEND_DATABASE_PASSWORD`
+   - `CORS_ALLOWED_ORIGINS=https://your-website.example`
+   - `APP_HOST=api.your-website.example`
+   - `ADMIN_NOTIFICATION_EMAIL`, `MAIL_FROM`, `SMTP_ADDRESS`, `SMTP_PORT`,
+     `SMTP_USERNAME`, `SMTP_PASSWORD` (and the other `SMTP_*` settings if needed)
+   - optionally `ADMIN_SESSION_TTL_HOURS`, `RAILS_LOG_LEVEL`
+4. **Prepare the databases** on each deploy: `bin/rails db:prepare`.
+5. **Background jobs** (email): either run `bin/jobs` as a separate process, or set
+   `SOLID_QUEUE_IN_PUMA=true` to run Solid Queue inside the web server.
+6. **HTTPS:** serve the API only over HTTPS behind your host's TLS proxy, and set the
+   frontend's `NEXT_PUBLIC_API_URL` to the HTTPS address.
+7. **Create the first admin** on the server with `bin/rails admin:create` (see above).
+8. Optionally schedule `bin/rails admin:prune_sessions` daily.
+
+---
+
+## Troubleshooting
+
+**`PG::ConnectionBad: ... server closed the connection unexpectedly`**
+On Windows the `pg` gem often shows this generic message instead of PostgreSQL's real
+error. Look at the newest file in `C:\Program Files\PostgreSQL\18\data\log` for the real
+reason. The usual causes are:
+- `password authentication failed for user "kiln"`: the password in `.env` is wrong or
+  is cut off by a `#` (wrap the value in single quotes).
+- `database "kiln_backend_development" does not exist`: run `bin/rails db:create`, then
+  `bin/rails db:prepare`.
+
+**`Migrations are pending` when running tests**
+Run `bin/rails db:test:prepare`.
+
+**Fixtures fail with foreign-key errors**
+The app role is not a superuser, so Rails cannot disable foreign-key checks while it
+loads fixtures. The `admin_sessions` foreign key is `DEFERRABLE INITIALLY DEFERRED` and
+`config/environments/test.rb` turns off Rails' superuser-only re-check, so this works
+without extra rights. Keep both if you add new foreign keys (make them deferrable too).
+
+**The website shows "We couldn't reach the server"**
+The backend isn't running on port 3001, or `NEXT_PUBLIC_API_URL` in
+`kiln-next/.env.local` points elsewhere. Restart `npm run dev` after changing `.env.local`.
+
+**Browser console shows a CORS error**
+The website's exact origin (scheme, host and port, e.g. `http://localhost:3000`) must
+be listed in `CORS_ALLOWED_ORIGINS`. `http://127.0.0.1:3000` is a different origin.
+
+**The form says "You have sent several messages in a short time"**
+That's the rate limit (5 inquiries per 10 minutes per IP). Wait, or restart the backend
+in development to reset the in-memory counters.
+
+**No email file appears in `tmp/mails`**
+Check that `ADMIN_NOTIFICATION_EMAIL` is set in `.env` and restart the backend. The log
+(`log/development.log`) says when a notification is skipped.
+
+**`bcrypt` or `pg` fails to install**
+Install the MSYS2 Devkit (RubyInstaller "with Devkit") and run `ridk install`, then
+`bundle install` again.
+
+**Port already in use**
+Another server is still running. Stop it with `Ctrl+C` in its window, or start this one
+on another port with `PORT=3002 bin/rails server` (then also update the frontend's
+`NEXT_PUBLIC_API_URL` and `CORS_ALLOWED_ORIGINS` accordingly).

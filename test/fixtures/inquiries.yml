@@ -1,0 +1,27 @@
+pending_website:
+  name: Ada Lovelace
+  email: ada@example.com
+  company: Analytical Engines
+  service: Website
+  message: We need a new marketing website for our launch.
+  status: pending
+  created_at: <%= 3.days.ago.to_fs(:db) %>
+
+read_branding:
+  name: Grace Hopper
+  email: grace@example.com
+  service: Brand identity
+  message: Looking for a complete brand identity refresh.
+  status: read
+  read_at: <%= 1.day.ago.to_fs(:db) %>
+  created_at: <%= 2.days.ago.to_fs(:db) %>
+
+archived_product:
+  name: Alan Turing
+  email: alan@example.com
+  service: Product design
+  message: Old product design request, already handled.
+  status: archived
+  read_at: <%= 5.days.ago.to_fs(:db) %>
+  archived_at: <%= 4.days.ago.to_fs(:db) %>
+  created_at: <%= 6.days.ago.to_fs(:db) %>

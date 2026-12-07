@@ -1,0 +1,13 @@
+<h2 style="font-family: Arial, sans-serif;">New inquiry from the KILN website</h2>
+<table cellpadding="4" style="font-family: Arial, sans-serif; font-size: 14px; border-collapse: collapse;">
+  <tr><td><strong>Name</strong></td><td><%= @inquiry.name %></td></tr>
+  <tr><td><strong>Email</strong></td><td><%= @inquiry.email %></td></tr>
+  <tr><td><strong>Phone</strong></td><td><%= @inquiry.phone.presence || "-" %></td></tr>
+  <tr><td><strong>Company</strong></td><td><%= @inquiry.company.presence || "-" %></td></tr>
+  <tr><td><strong>Service</strong></td><td><%= @inquiry.service.presence || "-" %></td></tr>
+  <tr><td><strong>Budget</strong></td><td><%= @inquiry.budget.presence || "-" %></td></tr>
+  <tr><td><strong>Received</strong></td><td><%= @inquiry.created_at&.utc&.strftime("%Y-%m-%d %H:%M UTC") %></td></tr>
+</table>
+<h3 style="font-family: Arial, sans-serif;">Message</h3>
+<div style="font-family: Arial, sans-serif; font-size: 14px;"><%= simple_format(h(@inquiry.message)) %></div>
+<p style="font-family: Arial, sans-serif; font-size: 12px; color: #666;">Reply to this email to answer <%= @inquiry.name %> directly.</p>

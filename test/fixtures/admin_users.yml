@@ -1,0 +1,11 @@
+owner:
+  email: owner@kiln.test
+  name: Kiln Owner
+  role: owner
+  password_digest: <%= BCrypt::Password.create("test-only-password-123", cost: BCrypt::Engine::MIN_COST) %>
+
+editor:
+  email: editor@kiln.test
+  name: Kiln Editor
+  role: admin
+  password_digest: <%= BCrypt::Password.create("test-only-password-123", cost: BCrypt::Engine::MIN_COST) %>

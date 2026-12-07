@@ -1,0 +1,14 @@
+New inquiry from the KILN website
+
+Name:     <%= @inquiry.name %>
+Email:    <%= @inquiry.email %>
+Phone:    <%= @inquiry.phone.presence || "-" %>
+Company:  <%= @inquiry.company.presence || "-" %>
+Service:  <%= @inquiry.service.presence || "-" %>
+Budget:   <%= @inquiry.budget.presence || "-" %>
+Received: <%= @inquiry.created_at&.utc&.strftime("%Y-%m-%d %H:%M UTC") %>
+
+Message:
+<%= @inquiry.message %>
+
+Reply to this email to answer <%= @inquiry.name %> directly.

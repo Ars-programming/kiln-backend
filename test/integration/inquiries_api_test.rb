@@ -1,0 +1,151 @@
+require "test_helper"
+
+class InquiriesApiTest < ActionDispatch::IntegrationTest
+  VALID = { name: "Jane Doe", email: "jane@example.com", service: "Website",
+            message: "We would love a new website for our studio." }.freeze
+
+  def submit(payload = VALID, headers: {})
+    post "/api/v1/inquiries", params: payload.to_json,
+         headers: { "Content-Type" => "application/json", "User-Agent" => "MinitestBrowser" }.merge(headers)
+  end
+
+  test "creates an inquiry and returns 201 with a minimal body" do
+    assert_difference("Inquiry.count", 1) { submit }
+    assert_response :created
+    assert_equal "application/json", response.media_type
+    assert_equal %w[data], json.keys
+    assert_equal "received", json["data"]["status"]
+    assert json["data"]["created_at"].present?
+    assert_not json["data"].key?("id")
+
+    inquiry = Inquiry.order(:id).last
+    assert_equal "pending", inquiry.status
+    assert_equal "jane@example.com", inquiry.email
+    assert_equal "127.0.0.1", inquiry.ip_address
+    assert_equal "MinitestBrowser", inquiry.user_agent
+  end
+
+  test "accepts payload nested under inquiry" do
+    assert_difference("Inquiry.count", 1) { submit({ inquiry: VALID }) }
+    assert_response :created
+  end
+
+  test "ignores fields that are not permitted" do
+    submit(VALID.merge(status: "archived", ip_address: "1.2.3.4", read_at: Time.current))
+    assert_response :created
+    inquiry = Inquiry.order(:id).last
+    assert_equal "pending", inquiry.status
+    assert_equal "127.0.0.1", inquiry.ip_address
+    assert_nil inquiry.read_at
+  end
+
+  test "returns 422 with field details for invalid data" do
+    assert_no_difference("Inquiry.count") { submit({ name: "", email: "nope", message: "short", service: "Hacking" }) }
+    assert_response :unprocessable_content
+    error = json["error"]
+    assert_equal "validation_failed", error["code"]
+    assert error["message"].present?
+    assert_equal %w[email message name service], error["details"].keys.sort
+    assert_kind_of Array, error["details"]["email"]
+  end
+
+  test "empty body returns 422" do
+    post "/api/v1/inquiries", params: "{}", headers: { "Content-Type" => "application/json" }
+    assert_response :unprocessable_content
+    assert_equal "validation_failed", json["error"]["code"]
+  end
+
+  test "malformed JSON returns 400" do
+    post "/api/v1/inquiries", params: "{not json", headers: { "Content-Type" => "application/json" }
+    assert_response :bad_request
+    assert_equal "bad_request", json["error"]["code"]
+  end
+
+  test "honeypot submissions get a success response but are not saved" do
+    assert_no_difference("Inquiry.count") { submit(VALID.merge(website: "http://spam.example")) }
+    assert_response :created
+    assert_equal "received", json["data"]["status"]
+  end
+
+  test "submissions faster than three seconds are dropped" do
+    now_ms = (Time.current.to_f * 1000).to_i
+    assert_no_difference("Inquiry.count") { submit(VALID.merge(started_at: now_ms)) }
+    assert_response :created
+
+    old_ms = ((Time.current - 10.seconds).to_f * 1000).to_i
+    assert_difference("Inquiry.count", 1) { submit(VALID.merge(started_at: old_ms)) }
+    assert_response :created
+  end
+
+  test "oversized bodies are rejected with 413" do
+    assert_no_difference("Inquiry.count") { submit(VALID.merge(message: "x" * 70_000)) }
+    assert_response :content_too_large
+    assert_equal "payload_too_large", json["error"]["code"]
+  end
+
+  test "rate limits to 5 submissions per 10 minutes per IP" do
+    5.times do
+      submit
+      assert_response :created
+    end
+    assert_no_difference("Inquiry.count") { submit }
+    assert_response :too_many_requests
+    assert_equal "rate_limited", json["error"]["code"]
+    assert_equal "600", response.headers["Retry-After"]
+  end
+
+  test "a valid inquiry enqueues exactly one admin email" do
+    with_env("ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test") do
+      assert_enqueued_emails(1) { submit }
+      assert_response :created
+      assert_enqueued_email_with InquiryMailer, :new_inquiry, args: [ Inquiry.order(:id).last ]
+    end
+  end
+
+  test "the queued email is delivered to the admin" do
+    with_env("ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test") do
+      perform_enqueued_jobs { submit }
+      assert_response :created
+      mail = ActionMailer::Base.deliveries.last
+      assert_equal [ "studio@kiln.test" ], mail.to
+      assert_equal [ "jane@example.com" ], mail.reply_to
+    end
+  end
+
+  test "spam, too-fast and invalid submissions enqueue no email" do
+    with_env("ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test") do
+      assert_no_enqueued_emails do
+        submit(VALID.merge(website: "http://spam.example"))
+        submit(VALID.merge(started_at: (Time.current.to_f * 1000).to_i))
+        submit({ name: "", email: "nope", message: "short" })
+      end
+    end
+  end
+
+  test "a failure to enqueue the email still returns 201 and saves the inquiry" do
+    InquiryMailer.define_singleton_method(:new_inquiry) { |*| raise IOError, "queue unavailable" }
+    assert_difference("Inquiry.count", 1) { submit }
+    assert_response :created
+    assert_equal "received", json["data"]["status"]
+  ensure
+    InquiryMailer.singleton_class.remove_method(:new_inquiry)
+  end
+
+  test "CORS allows the configured frontend origin only" do
+    submit(VALID, headers: { "Origin" => "http://localhost:3000" })
+    assert_equal "http://localhost:3000", response.headers["Access-Control-Allow-Origin"]
+
+    submit(VALID, headers: { "Origin" => "http://evil.example" })
+    assert_nil response.headers["Access-Control-Allow-Origin"]
+  end
+
+  test "CORS preflight from the frontend origin succeeds" do
+    process :options, "/api/v1/inquiries", headers: {
+      "Origin" => "http://localhost:3000",
+      "Access-Control-Request-Method" => "POST",
+      "Access-Control-Request-Headers" => "Content-Type"
+    }
+    assert_equal "http://localhost:3000", response.headers["Access-Control-Allow-Origin"]
+    assert_match(/POST/, response.headers["Access-Control-Allow-Methods"].to_s)
+  end
+end

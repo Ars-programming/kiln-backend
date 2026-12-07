@@ -1,0 +1,9 @@
+active:
+  admin_user: owner
+  token_digest: <%= Digest::SHA256.hexdigest("active-test-token") %>
+  expires_at: <%= 6.hours.from_now.to_fs(:db) %>
+
+expired:
+  admin_user: owner
+  token_digest: <%= Digest::SHA256.hexdigest("expired-test-token") %>
+  expires_at: <%= 1.hour.ago.to_fs(:db) %>

@@ -1,0 +1,15 @@
+Rails.application.routes.draw do
+  # Health check for load balancers and uptime monitors.
+  get "up" => "rails/health#show", as: :rails_health_check
+
+  namespace :api, defaults: { format: :json } do
+    namespace :v1 do
+      resources :inquiries, only: :create
+
+      namespace :admin do
+        resource :session, only: %i[create show destroy]
+        resources :inquiries, only: %i[index update]
+      end
+    end
+  end
+end

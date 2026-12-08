@@ -158,7 +158,7 @@ in development and test only; in production set real environment variables.
 | `DB_USERNAME` | yes | `postgres` | Database role (e.g. `kiln`) |
 | `DB_PASSWORD` | yes | (none) | Password of that role |
 | `PORT` | no | `3001` | Port the API listens on |
-| `CORS_ALLOWED_ORIGINS` | production: yes | `http://localhost:3000` in dev/test | Comma-separated list of website origins allowed to call the API. The app refuses to boot in production without it. |
+| `CORS_ALLOWED_ORIGINS` | production: yes | `http://localhost:3000` in dev/test | Comma-separated list of website origins allowed to call the API. Each entry must be a bare origin (`scheme://host[:port]`, no path); an invalid entry stops the app from booting instead of being ignored. Production requires at least one entry and accepts only `https://`. In development the website is additionally accepted from any local port (`http://localhost:<port>`, `127.0.0.1`, `[::1]`). |
 | `ADMIN_SESSION_TTL_HOURS` | no | `12` | How long an admin login token is valid |
 | `ADMIN_NOTIFICATION_EMAIL` | no | (none) | Where new-inquiry emails go. Empty = no emails. |
 | `MAIL_FROM` | no | `KILN Website <SMTP_USERNAME>` if that is an email, else `KILN Website <no-reply@APP_HOST or localhost>` | Sender of notification emails. With Gmail it must be your Gmail address (or a verified alias). |
@@ -647,7 +647,10 @@ https://myaccount.google.com/apppasswords; nothing else in your account changes.
   Production error responses hide internal details, and unexpected errors are logged
   only as exception class, request id and code location (never the message, which can
   contain user data).
-- **CORS** allows only the origins in `CORS_ALLOWED_ORIGINS`, only for `/api/*`.
+- **CORS** allows only the origins in `CORS_ALLOWED_ORIGINS`, only for `/api/*`. Entries are
+  validated at boot (`config/kiln_origins.rb`): https only in production, no wildcards.
+  Development alone also accepts loopback origins on any port, so a second frontend preview
+  (e.g. `:3002`) works without editing `.env`.
 - **Host header protection** (production): only the hosts in `APP_HOST` are served;
   other `Host` values get 403. The `/up` health check is exempt and is not redirected
   to HTTPS, so load balancers can probe it by IP.
@@ -732,8 +735,10 @@ The backend isn't running on port 3001, or `NEXT_PUBLIC_API_URL` in
 `kiln-next/.env.local` points elsewhere. Restart `npm run dev` after changing `.env.local`.
 
 **Browser console shows a CORS error**
-The website's exact origin (scheme, host and port, e.g. `http://localhost:3000`) must
-be listed in `CORS_ALLOWED_ORIGINS`. `http://127.0.0.1:3000` is a different origin.
+In development any `http://localhost:<port>` / `http://127.0.0.1:<port>` origin is accepted;
+check that the backend runs in development and was restarted after updating. In production
+the website's exact origin (scheme, host and port, e.g. `https://www.example.com`) must be
+listed in `CORS_ALLOWED_ORIGINS`.
 
 **The form says "You have sent several messages in a short time"**
 That's the rate limit (5 inquiries per 10 minutes per IP). Wait, or restart the backend
@@ -759,4 +764,4 @@ Install the MSYS2 Devkit (RubyInstaller "with Devkit") and run `ridk install`, t
 **Port already in use**
 Another server is still running. Stop it with `Ctrl+C` in its window, or start this one
 on another port with `PORT=3002 bin/rails server` (then also update the frontend's
-`NEXT_PUBLIC_API_URL` and `CORS_ALLOWED_ORIGINS` accordingly).
+`NEXT_PUBLIC_API_URL` accordingly).

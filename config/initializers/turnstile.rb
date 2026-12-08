@@ -17,12 +17,10 @@ turnstile = Rails.application.config.x.turnstile
 turnstile.secret_key = ENV["TURNSTILE_SECRET_KEY"].to_s.strip.presence
 
 explicit_hosts = ENV["TURNSTILE_EXPECTED_HOSTNAMES"].to_s.split(",").map { |h| h.strip.downcase }.reject(&:empty?)
-cors_hosts = ENV.fetch("CORS_ALLOWED_ORIGINS", Rails.env.production? ? "" : "http://localhost:3000")
-  .split(",").filter_map do |origin|
-    URI.parse(origin.strip).host&.downcase
-  rescue URI::InvalidURIError
-    nil
-  end
+cors_hosts = KilnOrigins.hosts(
+  KilnOrigins.parse(ENV.fetch("CORS_ALLOWED_ORIGINS", Rails.env.production? ? "" : "http://localhost:3000"),
+                    production: Rails.env.production?)
+)
 turnstile.expected_hostnames = (explicit_hosts.presence || cors_hosts).uniq.freeze
 turnstile.allow_missing_action = !Rails.env.production? && turnstile_test_secrets.include?(turnstile.secret_key)
 

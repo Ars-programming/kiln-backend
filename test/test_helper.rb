@@ -22,6 +22,13 @@ module ActiveSupport
     ACTIVE_TOKEN = "active-test-token".freeze
     EXPIRED_TOKEN = "expired-test-token".freeze
 
+    # Settings every production boot in a child process needs besides its own, so the
+    # result never depends on the developer's .env (inherited from this process).
+    PRODUCTION_BOOT_ENV = {
+      "ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test", "SMTP_ADDRESS" => "smtp.kiln.test",
+      "SMTP_USERNAME" => nil, "SMTP_PASSWORD" => nil, "TRUSTED_PROXIES" => nil, "TRUST_CLOUDFLARE_PROXIES" => nil
+    }.freeze
+
     # Temporarily set environment variables for the duration of a block.
     def with_env(vars)
       original = vars.keys.to_h { |k| [ k, ENV[k] ] }

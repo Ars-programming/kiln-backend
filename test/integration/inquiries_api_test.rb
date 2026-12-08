@@ -103,6 +103,25 @@ class InquiriesApiTest < ActionDispatch::IntegrationTest
     assert_response :created
   end
 
+  test "a started_at far in the future is treated as spam" do
+    [ 6.minutes, 1.day, 10.years ].each_with_index do |ahead, i|
+      future_ms = ((Time.current + ahead).to_f * 1000).to_i
+      assert_no_emails do
+        assert_no_difference("Inquiry.count", "started_at #{ahead.inspect} ahead") do
+          submit(VALID.merge(started_at: future_ms), headers: { "X-Forwarded-For" => "198.51.100.#{50 + i}" })
+        end
+      end
+      assert_response :created
+      assert_equal "received", json["data"]["status"]
+    end
+  end
+
+  test "a visitor whose clock runs a few minutes fast is still accepted" do
+    slightly_ahead = ((Time.current + 2.minutes).to_f * 1000).to_i
+    assert_difference("Inquiry.count", 1) { submit(VALID.merge(started_at: slightly_ahead)) }
+    assert_response :created
+  end
+
   test "an old started_at (form left open for hours) is still accepted" do
     two_days_ago = ((Time.current - 2.days).to_f * 1000).to_i
     assert_difference("Inquiry.count", 1) { submit(VALID.merge(started_at: two_days_ago)) }

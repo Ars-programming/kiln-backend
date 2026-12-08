@@ -60,6 +60,11 @@ class AdminInquiriesApiTest < ActionDispatch::IntegrationTest
     get "/api/v1/admin/inquiries", params: { per_page: 1000, page: -3 }, headers: auth_headers
     assert_equal 100, json["meta"]["per_page"]
     assert_equal 1, json["meta"]["page"]
+
+    get "/api/v1/admin/inquiries", params: { page: 1_000_000_000 }, headers: auth_headers
+    assert_response :ok
+    assert_equal 10_000, json["meta"]["page"]
+    assert_equal [], json["data"]
   end
 
   test "updates status" do

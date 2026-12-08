@@ -160,7 +160,7 @@ in development and test only; in production set real environment variables.
 | `PORT` | no | `3001` | Port the API listens on |
 | `CORS_ALLOWED_ORIGINS` | production: yes | `http://localhost:3000` in dev/test | Comma-separated list of website origins allowed to call the API. Each entry must be a bare origin (`scheme://host[:port]`, no path); an invalid entry stops the app from booting instead of being ignored. Production requires at least one entry and accepts only `https://`. In development the website is additionally accepted from any local port (`http://localhost:<port>`, `127.0.0.1`, `[::1]`). |
 | `ADMIN_SESSION_TTL_HOURS` | no | `12` | How long an admin login token is valid |
-| `ADMIN_NOTIFICATION_EMAIL` | no | (none) | Where new-inquiry emails go. Empty = no emails. |
+| `ADMIN_NOTIFICATION_EMAIL` | production: yes | (none) | Where new-inquiry emails go (comma-separated for several). Empty in development/test = no emails. Production refuses to boot without a valid address. |
 | `MAIL_FROM` | no | `KILN Website <SMTP_USERNAME>` if that is an email, else `KILN Website <no-reply@APP_HOST or localhost>` | Sender of notification emails. With Gmail it must be your Gmail address (or a verified alias). |
 | `SMTP_ADDRESS` | production: yes | (none) | SMTP server, e.g. `smtp.gmail.com`. Empty in development = emails saved to `tmp/mails`. |
 | `SMTP_PORT` | no | `587` | SMTP port |
@@ -170,7 +170,8 @@ in development and test only; in production set real environment variables.
 | `SMTP_ENABLE_STARTTLS` | no | `true` | Use STARTTLS |
 | `MAIL_FILE_FALLBACK` | no | `true` in development, `false` elsewhere | Save emails that could not be delivered to `tmp/mails/undelivered` instead of failing the job |
 | `APP_HOST` | production: yes | (none) | Public host name(s) of the API, comma-separated, e.g. `api.example.com`. Production accepts only these `Host` headers (others get 403; `/up` is exempt) and refuses to boot without it. A leading dot (`.example.com`) also allows subdomains. |
-| `TRUSTED_PROXIES` | no | (none) | Production: extra proxy IPs/CIDR ranges (comma-separated) whose `X-Forwarded-For` Rails trusts, on top of loopback and private networks |
+| `TRUSTED_PROXIES` | no | (none) | Extra proxy IPs/CIDR ranges (comma-separated) whose `X-Forwarded-For` Rails trusts, on top of loopback and private networks. The header is ignored from anyone else. Invalid entries stop the boot. |
+| `TRUST_CLOUDFLARE_PROXIES` | behind Cloudflare: yes | (off) | `true` when the API is proxied by Cloudflare: trusts Cloudflare's published IP ranges (`config/kiln_proxies.rb`) so rate limits and stored IPs are per visitor, not per Cloudflare server. |
 | `TURNSTILE_SECRET_KEY` | production: yes | (none) | Secret key of your Cloudflare Turnstile widget. When set, every contact form submission needs a valid Turnstile token. Production refuses to boot without it or with a Cloudflare test key. Server-only, never send it to the website. |
 | `TURNSTILE_EXPECTED_HOSTNAMES` | no | hosts of `CORS_ALLOWED_ORIGINS` | Comma-separated website hostnames that Turnstile tokens may come from (others are rejected). For local tests with Cloudflare's test keys use `example.com`. |
 
@@ -354,8 +355,9 @@ Response `201 Created`:
 { "data": { "status": "received", "created_at": "2026-12-07T19:35:59.736Z" } }
 ```
 
-Submissions that fill the honeypot, have no valid `started_at`, or arrive less than
-3 seconds after `started_at` get the same `201` response but are not stored. Rate limits: 5 per 10 minutes and 20 per
+Submissions that fill the honeypot, have no valid `started_at`, have a `started_at` more
+than 5 minutes in the future, or arrive less than 3 seconds after `started_at` get the
+same `201` response but are not stored. Rate limits: 5 per 10 minutes and 20 per
 day per IP address.
 
 **Cloudflare Turnstile.** When `TURNSTILE_SECRET_KEY` is set, every submission must carry a
@@ -548,7 +550,8 @@ When a real inquiry is saved, the API queues an email to `ADMIN_NOTIFICATION_EMA
 - Contains the submitted fields and the time received. HTML is escaped; the visitor's IP
   address and browser are never included.
 - Spam drops and invalid submissions send nothing.
-- If `ADMIN_NOTIFICATION_EMAIL` is empty, the email is skipped and a warning is logged.
+- If `ADMIN_NOTIFICATION_EMAIL` is empty (development/test only; production does not boot
+  without it), the email is skipped and a warning is logged.
 - Email problems never change the API response: the inquiry is saved and the visitor sees
   success either way.
 
@@ -694,7 +697,11 @@ This repository includes the Rails-generated `Dockerfile`. The image listens on 
    - `APP_HOST=api.your-website.example` (required: the exact host name clients use;
      requests for other hosts are rejected with 403)
    - `ADMIN_NOTIFICATION_EMAIL`, `MAIL_FROM`, `SMTP_ADDRESS`, `SMTP_PORT`,
-     `SMTP_USERNAME`, `SMTP_PASSWORD` (and the other `SMTP_*` settings if needed)
+     `SMTP_USERNAME`, `SMTP_PASSWORD` (and the other `SMTP_*` settings if needed). The app
+     refuses to boot without `ADMIN_NOTIFICATION_EMAIL` and `SMTP_ADDRESS`, or with only
+     one of `SMTP_USERNAME` / `SMTP_PASSWORD`; the error names the missing settings.
+   - Behind Cloudflare: `TRUST_CLOUDFLARE_PROXIES=true` (and `TRUSTED_PROXIES` for any other
+     proxy in front of the API, e.g. a load balancer with a public address).
    - optionally `ADMIN_SESSION_TTL_HOURS`, `RAILS_LOG_LEVEL`
 4. **Prepare the databases** on each deploy: `bin/rails db:prepare`.
 5. **Background jobs** (email): either run `bin/jobs` as a separate process, or set

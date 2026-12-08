@@ -45,12 +45,13 @@ Rails.application.configure do
   config.cache_store = :solid_cache_store
 
   # Proxies whose X-Forwarded-For Rails may trust, in addition to Rails' defaults
-  # (loopback and private networks). Comma-separated IPs or CIDR ranges, e.g. the
-  # load balancer of your hosting platform. Leave empty if Rails sits directly on the
-  # internet or behind a proxy on a private network.
-  if ENV["TRUSTED_PROXIES"].present?
-    config.action_dispatch.trusted_proxies = ActionDispatch::RemoteIp::TRUSTED_PROXIES +
-      ENV["TRUSTED_PROXIES"].split(",").map(&:strip).reject(&:empty?).map { |range| IPAddr.new(range) }
+  # (loopback and private networks): TRUSTED_PROXIES (IPs / CIDR ranges) and, with
+  # TRUST_CLOUDFLARE_PROXIES=true, Cloudflare's edge ranges. See config/kiln_proxies.rb.
+  # Without this, behind Cloudflare every visitor would appear as a Cloudflare address
+  # (shared rate limits). Leave both empty if Rails sits directly on the internet.
+  extra_proxies = KilnProxies.extra
+  if extra_proxies.any?
+    config.action_dispatch.trusted_proxies = ActionDispatch::RemoteIp::TRUSTED_PROXIES + extra_proxies
   end
 
   # Share rate-limit counters across all Puma processes via Solid Cache (Rails.cache).
@@ -67,6 +68,8 @@ Rails.application.configure do
   config.action_mailer.raise_delivery_errors = true
   config.action_mailer.default_url_options = { host: KilnHosts.primary, protocol: "https" }
   config.action_mailer.smtp_settings = KilnMail.smtp_settings
+  mail_errors = KilnMail.production_errors
+  raise "Email is not configured for production: #{mail_errors.join('; ')}" if mail_errors.any?
 
   # Enable locale fallbacks for I18n (makes lookups for any locale fall back to
   # the I18n.default_locale when a translation cannot be found).

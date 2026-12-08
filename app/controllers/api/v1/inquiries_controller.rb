@@ -4,6 +4,9 @@ module Api
     class InquiriesController < ApplicationController
       MAX_BODY_BYTES = 64.kilobytes
       MIN_FILL_SECONDS = 3
+      # started_at comes from the visitor's clock, which may run a little fast. A time
+      # further ahead than this is not a real form, so it is treated as spam.
+      MAX_CLOCK_SKEW_SECONDS = 5 * 60
       PERMITTED = %i[name email phone company service budget message].freeze # turnstile_token is read separately
 
       json_rate_limit to: 5, within: 10.minutes, name: "inquiries-short", only: :create
@@ -43,8 +46,9 @@ module Api
         end
 
         # Honeypot field filled in, no valid started_at (the website always sends it;
-        # scripts that skip it are bots), or the form was submitted implausibly fast.
-        # Bots get the same success response, but nothing is stored.
+        # scripts that skip it are bots), a started_at too far in the future, or the form
+        # was submitted implausibly fast. Bots get the same success response, but nothing
+        # is stored.
         def spam?
           return true if source[:website].present? || params[:website].present?
 
@@ -52,6 +56,8 @@ module Api
           return true unless started_at.match?(/\A\d{10,16}\z/)
 
           elapsed = Time.current.to_f - (started_at.to_i / 1000.0)
+          return true if elapsed < -MAX_CLOCK_SKEW_SECONDS
+
           elapsed >= 0 && elapsed < MIN_FILL_SECONDS
         end
 

@@ -4,6 +4,7 @@ module Api
       class InquiriesController < BaseController
         DEFAULT_PER_PAGE = 20
         MAX_PER_PAGE = 100
+        MAX_PAGE = 10_000 # same limit as the admin website; keeps OFFSET queries bounded
         STATUS_FILTERS = (Inquiry::STATUSES + %w[all]).freeze
 
         # GET /api/v1/admin/inquiries?q=&status=&page=&per_page=
@@ -22,7 +23,7 @@ module Api
           else scope.where(status: status)
           end
 
-          page = [ params[:page].to_i, 1 ].max
+          page = params[:page].to_i.clamp(1, MAX_PAGE)
           per_page = params[:per_page].present? ? params[:per_page].to_i.clamp(1, MAX_PER_PAGE) : DEFAULT_PER_PAGE
           total = scope.count
           records = scope.newest_first.offset((page - 1) * per_page).limit(per_page)

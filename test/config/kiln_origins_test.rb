@@ -55,8 +55,9 @@ class CorsEnvironmentsTest < ActiveSupport::TestCase
   RUBY
 
   def boot(rails_env, extra = {})
-    env = { "RAILS_ENV" => rails_env, "RAILS_LOG_LEVEL" => "fatal", "CORS_ALLOWED_ORIGINS" => "http://localhost:3000",
-            "TURNSTILE_SECRET_KEY" => nil, "TURNSTILE_EXPECTED_HOSTNAMES" => nil }.merge(extra)
+    env = PRODUCTION_BOOT_ENV.merge("RAILS_ENV" => rails_env, "RAILS_LOG_LEVEL" => "fatal",
+                                    "CORS_ALLOWED_ORIGINS" => "http://localhost:3000",
+                                    "TURNSTILE_SECRET_KEY" => nil, "TURNSTILE_EXPECTED_HOSTNAMES" => nil).merge(extra)
     Open3.capture3(env, RbConfig.ruby, "-e", PROBE, chdir: Rails.root.to_s)
   end
 

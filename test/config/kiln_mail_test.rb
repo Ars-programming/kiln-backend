@@ -32,6 +32,28 @@ class KilnMailTest < ActiveSupport::TestCase
     assert_not KilnMail.smtp_configured?({ "SMTP_ADDRESS" => "  " })
   end
 
+  test "production_errors: complete Gmail settings with a recipient pass" do
+    assert_empty KilnMail.production_errors(GMAIL.merge("ADMIN_NOTIFICATION_EMAIL" => "studio@gmail.com"))
+    assert_empty KilnMail.production_errors(GMAIL.merge("ADMIN_NOTIFICATION_EMAIL" => "a@kiln.test, b@kiln.test"))
+    # An SMTP relay without authentication is allowed.
+    assert_empty KilnMail.production_errors({ "SMTP_ADDRESS" => "relay.kiln.test", "ADMIN_NOTIFICATION_EMAIL" => "a@kiln.test" })
+  end
+
+  test "production_errors: names every missing or invalid setting, never a value" do
+    errors = KilnMail.production_errors({})
+    assert_equal [ "ADMIN_NOTIFICATION_EMAIL must be set (where new-inquiry emails are sent)",
+                   "SMTP_ADDRESS must be set (e.g. smtp.gmail.com)" ], errors
+
+    invalid = KilnMail.production_errors(GMAIL.merge("ADMIN_NOTIFICATION_EMAIL" => "studio@gmail.com, not-an-email"))
+    assert_equal [ "ADMIN_NOTIFICATION_EMAIL must contain only valid email addresses (comma-separated)" ], invalid
+    assert invalid.none? { |e| e.include?("not-an-email") }
+
+    assert_equal [ "SMTP_PASSWORD must be set when SMTP_USERNAME is set" ],
+                 KilnMail.production_errors(GMAIL.merge("ADMIN_NOTIFICATION_EMAIL" => "a@kiln.test", "SMTP_PASSWORD" => " "))
+    assert_equal [ "SMTP_USERNAME must be set when SMTP_PASSWORD is set" ],
+                 KilnMail.production_errors(GMAIL.merge("ADMIN_NOTIFICATION_EMAIL" => "a@kiln.test", "SMTP_USERNAME" => ""))
+  end
+
   test "flags" do
     assert KilnMail.flag("TRUE", default: false)
     assert_not KilnMail.flag("false", default: true)

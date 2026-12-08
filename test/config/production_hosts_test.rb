@@ -23,12 +23,12 @@ class ProductionHostsTest < ActiveSupport::TestCase
   RUBY
 
   def boot_production(app_host, extra_env = {})
-    env = {
+    env = PRODUCTION_BOOT_ENV.merge(
       "RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1",
       "CORS_ALLOWED_ORIGINS" => "https://kiln.test", "APP_HOST" => app_host,
       "RAILS_LOG_LEVEL" => "fatal", "TRUSTED_PROXIES" => nil,
       "TURNSTILE_SECRET_KEY" => "not-a-real-secret-for-boot-test", "TURNSTILE_EXPECTED_HOSTNAMES" => nil
-    }.merge(extra_env)
+    ).merge(extra_env)
     Open3.capture3(env, RbConfig.ruby, "-e", PROBE, chdir: Rails.root.to_s)
   end
 
@@ -65,11 +65,28 @@ class ProductionHostsTest < ActiveSupport::TestCase
     end
   end
 
+  test "production refuses to boot without email configuration, naming each missing setting" do
+    _out, err, status = boot_production("api.kiln.test", "ADMIN_NOTIFICATION_EMAIL" => nil, "SMTP_ADDRESS" => "")
+    assert_not status.success?, "booted without ADMIN_NOTIFICATION_EMAIL and SMTP_ADDRESS"
+    assert_includes err, "Email is not configured for production"
+    assert_includes err, "ADMIN_NOTIFICATION_EMAIL must be set"
+    assert_includes err, "SMTP_ADDRESS must be set"
+
+    _out, err, status = boot_production("api.kiln.test", "SMTP_USERNAME" => "studio@gmail.com", "SMTP_PASSWORD" => nil)
+    assert_not status.success?, "booted with SMTP_USERNAME but no SMTP_PASSWORD"
+    assert_includes err, "SMTP_PASSWORD must be set when SMTP_USERNAME is set"
+    assert_not_includes err, "studio@gmail.com", "values must never appear in the error"
+
+    _out, err, status = boot_production("api.kiln.test", "SMTP_USERNAME" => "studio@gmail.com",
+                                                         "SMTP_PASSWORD" => "app-password-for-boot-test")
+    assert status.success?, "production boot with complete email settings failed: #{err.lines.first(3).join}"
+  end
+
   test "production expects Turnstile tokens from the website hosts in CORS_ALLOWED_ORIGINS" do
     probe = 'require File.expand_path("config/environment", Dir.pwd); puts Rails.configuration.x.turnstile.expected_hostnames.join(",")'
-    env = { "RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test",
+    env = PRODUCTION_BOOT_ENV.merge("RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test",
             "CORS_ALLOWED_ORIGINS" => "https://kiln.test, https://www.kiln.test", "RAILS_LOG_LEVEL" => "fatal",
-            "TURNSTILE_SECRET_KEY" => "not-a-real-secret-for-boot-test", "TURNSTILE_EXPECTED_HOSTNAMES" => nil }
+            "TURNSTILE_SECRET_KEY" => "not-a-real-secret-for-boot-test", "TURNSTILE_EXPECTED_HOSTNAMES" => nil)
     out, err, status = Open3.capture3(env, RbConfig.ruby, "-e", probe, chdir: Rails.root.to_s)
     assert status.success?, err.lines.first(3).join
     assert_equal "kiln.test,www.kiln.test", out.lines.last.strip
@@ -81,8 +98,9 @@ class ProductionHostsTest < ActiveSupport::TestCase
 
   test "a missing action is tolerated only outside production with an explicit Cloudflare test secret" do
     probe = 'require File.expand_path("config/environment", Dir.pwd); p Rails.configuration.x.turnstile.allow_missing_action'
-    base = { "SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test", "CORS_ALLOWED_ORIGINS" => "https://kiln.test",
-             "RAILS_LOG_LEVEL" => "fatal", "TURNSTILE_EXPECTED_HOSTNAMES" => nil }
+    base = PRODUCTION_BOOT_ENV.merge("SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test",
+                                     "CORS_ALLOWED_ORIGINS" => "https://kiln.test",
+                                     "RAILS_LOG_LEVEL" => "fatal", "TURNSTILE_EXPECTED_HOSTNAMES" => nil)
     allowed = lambda do |rails_env, secret|
       out, err, status = Open3.capture3(base.merge("RAILS_ENV" => rails_env, "TURNSTILE_SECRET_KEY" => secret),
                                         RbConfig.ruby, "-e", probe, chdir: Rails.root.to_s)

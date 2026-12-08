@@ -1,5 +1,6 @@
 require_relative "boot"
 require_relative "kiln_mail"
+require_relative "kiln_hosts"
 
 require "rails"
 # Pick the frameworks you want:

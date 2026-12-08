@@ -13,4 +13,7 @@ Rails.application.routes.draw do
       end
     end
   end
+
+  # Any other URL and method: JSON 404. Must stay the last route.
+  match "*path", to: "errors#not_found", via: :all, format: false
 end

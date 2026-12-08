@@ -55,10 +55,14 @@ Main folders:
 | `app/controllers/concerns` | `ApiResponses` (JSON envelope + error handling), `RateLimited` |
 | `app/mailers`, `app/views/inquiry_mailer` | New-inquiry notification email (text + HTML); `SystemMailer` for `mail:test` |
 | `app/jobs/notification_delivery_job.rb` | Background email delivery with retries and the local file fallback |
+| `app/jobs/prune_admin_sessions_job.rb` | Deletes expired admin sessions (daily in production via `config/recurring.yml`) |
+| `app/controllers/errors_controller.rb` | JSON 404 for unknown URLs (catch-all route) |
 | `config/kiln_mail.rb` | SMTP settings read from environment variables |
+| `config/kiln_hosts.rb` | API host names from `APP_HOST` (production Host header protection) |
 | `config/initializers/cors.rb` | Strict CORS configuration |
 | `db/migrate`, `db/schema.rb` | Database schema |
-| `lib/tasks/admin.rake` | `admin:create`, `admin:prune_sessions` |
+| `lib/tasks/admin.rake` | `admin:create`, `admin:reset_password`, `admin:revoke_sessions`, `admin:prune_sessions` |
+| `lib/admin_maintenance.rb` | Hidden password prompt and session revocation used by the admin tasks |
 | `lib/tasks/mail.rake` | `mail:check`, `mail:test` |
 | `test/` | Model, mailer, job, task and API (integration) tests |
 
@@ -165,7 +169,8 @@ in development and test only; in production set real environment variables.
 | `SMTP_AUTHENTICATION` | no | `plain` | `plain`, `login` or `cram_md5` (only used when a username is set) |
 | `SMTP_ENABLE_STARTTLS` | no | `true` | Use STARTTLS |
 | `MAIL_FILE_FALLBACK` | no | `true` in development, `false` elsewhere | Save emails that could not be delivered to `tmp/mails/undelivered` instead of failing the job |
-| `APP_HOST` | production | (none) | Public host name of the API, e.g. `api.example.com` |
+| `APP_HOST` | production: yes | (none) | Public host name(s) of the API, comma-separated, e.g. `api.example.com`. Production accepts only these `Host` headers (others get 403; `/up` is exempt) and refuses to boot without it. A leading dot (`.example.com`) also allows subdomains. |
+| `TRUSTED_PROXIES` | no | (none) | Production: extra proxy IPs/CIDR ranges (comma-separated) whose `X-Forwarded-For` Rails trusts, on top of loopback and private networks |
 
 Production also needs `RAILS_MASTER_KEY` (or `SECRET_KEY_BASE`) and
 `KILN_BACKEND_DATABASE_PASSWORD` (see [Production deployment](#production-deployment)).
@@ -213,7 +218,29 @@ history, because it contained the password:
 history -c && rm -f ~/.bash_history
 ```
 
-Remove expired login sessions at any time (safe to run on a schedule):
+### Resetting a password and logging an admin out
+
+```bash
+bin/rails "admin:reset_password[you@example.com]"
+```
+
+The command asks for the new password twice with typing hidden (it is never accepted
+as an argument or environment variable, so it stays out of shell history). It must be at
+least 12 characters. In one step it saves the password, logs that admin out on every
+device and clears any failed-login lockout for the account. In Git Bash, typing can only
+be hidden when the command runs in a real console: prefix it with `winpty` or run it from
+PowerShell (the command warns you otherwise).
+
+To log an admin out everywhere without changing the password (for example after a lost
+laptop), or to log out every admin:
+
+```bash
+bin/rails "admin:revoke_sessions[you@example.com]"
+bin/rails "admin:revoke_sessions[all]"
+```
+
+Remove expired login sessions at any time (production also does this daily, see
+[Production deployment](#production-deployment)):
 
 ```bash
 bin/rails admin:prune_sessions
@@ -272,7 +299,7 @@ Error:
 | 400 | `bad_request` | Malformed JSON or missing parameter |
 | 401 | `unauthorized` | Missing, invalid or expired admin token |
 | 401 | `invalid_credentials` | Wrong email or password at login (same answer for both) |
-| 404 | `not_found` | Unknown record |
+| 404 | `not_found` | Unknown record, or a URL / method the API does not have |
 | 413 | `payload_too_large` | Request body over 64 KB |
 | 422 | `validation_failed` | Invalid input; `details` lists messages per field |
 | 429 | `rate_limited` | Too many requests; see the `Retry-After` header (seconds) |
@@ -308,7 +335,7 @@ Error:
 | `service` | optional, one of `Brand identity`, `Website`, `Product design`, `Something else` |
 | `budget` | optional, max 50 |
 | `website` | honeypot: must be empty (bots fill it in) |
-| `started_at` | optional, milliseconds since epoch when the form was shown |
+| `started_at` | required for the inquiry to be stored: milliseconds since epoch when the form was shown. Missing or malformed values are treated as spam (silent `201`, nothing stored). |
 
 The fields may also be nested under `"inquiry": { ... }`. Any other field (for example
 `status`) is ignored.
@@ -319,13 +346,18 @@ Response `201 Created`:
 { "data": { "status": "received", "created_at": "2026-12-07T19:35:59.736Z" } }
 ```
 
-Submissions that fill the honeypot or arrive less than 3 seconds after `started_at` get
-the same `201` response but are not stored. Rate limits: 5 per 10 minutes and 20 per
+Submissions that fill the honeypot, have no valid `started_at`, or arrive less than
+3 seconds after `started_at` get the same `201` response but are not stored. Rate limits: 5 per 10 minutes and 20 per
 day per IP address.
 
 ### Admin: log in
 
-`POST /api/v1/admin/session` (rate limit: 5 attempts per minute per IP)
+`POST /api/v1/admin/session`
+
+Rate limits: 5 attempts per minute per IP, and per account: after 10 failed attempts for
+the same email within 15 minutes, that email gets `429` (`Retry-After: 900`), even with
+the right password, until the 15 minutes are over. A successful login resets the
+account counter. Unknown emails are treated the same way, so the response reveals nothing.
 
 ```json
 { "email": "you@example.com", "password": "your-password" }
@@ -574,7 +606,8 @@ https://myaccount.google.com/apppasswords; nothing else in your account changes.
   passwords, and both return the same error.
 - **Admin tokens** are 32 random bytes from `SecureRandom`; only their SHA-256 digest is
   stored. They expire (`ADMIN_SESSION_TTL_HOURS`) and logout deletes them.
-- **Rate limits:** inquiries 5 / 10 min and 20 / day per IP; login 5 / min per IP; admin
+- **Rate limits:** inquiries 5 / 10 min and 20 / day per IP; login 5 / min per IP plus
+  10 failures / 15 min per account (keyed by a SHA-256 of the email); admin
   API 300 / 5 min per token. Counters are kept in memory in development and in Solid
   Cache in production (shared between processes).
 - **Spam protection:** honeypot field, minimum fill time, link limit.
@@ -583,8 +616,13 @@ https://myaccount.google.com/apppasswords; nothing else in your account changes.
   wildcards escaped in search, bound SQL parameters.
 - **Responses and logs** never contain password digests, token digests or user agents.
   Logs filter `password`, `token`, `authorization`, `email` and other sensitive keys.
-  Production error responses hide internal details.
+  Production error responses hide internal details, and unexpected errors are logged
+  only as exception class, request id and code location (never the message, which can
+  contain user data).
 - **CORS** allows only the origins in `CORS_ALLOWED_ORIGINS`, only for `/api/*`.
+- **Host header protection** (production): only the hosts in `APP_HOST` are served;
+  other `Host` values get 403. The `/up` health check is exempt and is not redirected
+  to HTTPS, so load balancers can probe it by IP.
 - Run `bin/brakeman` and `bin/bundler-audit` regularly.
 
 ---
@@ -606,7 +644,9 @@ The tests use the `kiln_backend_test` database and never send real email.
 
 ## Production deployment
 
-This repository includes the Rails-generated `Dockerfile`. A typical deployment:
+This repository includes the Rails-generated `Dockerfile`. The image listens on port **3001**
+(`ENV PORT="3001"`, `EXPOSE 3001`), e.g. `docker run -p 80:3001 ...`; platforms that set
+`PORT` themselves override it. A typical deployment:
 
 1. **Ruby 4.0.10 or later** (see [Security](#security)).
 2. **PostgreSQL** with a role `kiln_backend` and three databases:
@@ -617,7 +657,8 @@ This repository includes the Rails-generated `Dockerfile`. A typical deployment:
    - `RAILS_MASTER_KEY` (content of `config/master.key`; keep it secret)
    - `DB_HOST`, `DB_PORT`, `KILN_BACKEND_DATABASE_PASSWORD`
    - `CORS_ALLOWED_ORIGINS=https://your-website.example`
-   - `APP_HOST=api.your-website.example`
+   - `APP_HOST=api.your-website.example` (required: the exact host name clients use;
+     requests for other hosts are rejected with 403)
    - `ADMIN_NOTIFICATION_EMAIL`, `MAIL_FROM`, `SMTP_ADDRESS`, `SMTP_PORT`,
      `SMTP_USERNAME`, `SMTP_PASSWORD` (and the other `SMTP_*` settings if needed)
    - optionally `ADMIN_SESSION_TTL_HOURS`, `RAILS_LOG_LEVEL`
@@ -627,7 +668,11 @@ This repository includes the Rails-generated `Dockerfile`. A typical deployment:
 6. **HTTPS:** serve the API only over HTTPS behind your host's TLS proxy, and set the
    frontend's `NEXT_PUBLIC_API_URL` to the HTTPS address.
 7. **Create the first admin** on the server with `bin/rails admin:create` (see above).
-8. Optionally schedule `bin/rails admin:prune_sessions` daily.
+8. **Session cleanup** is automatic: `config/recurring.yml` runs `PruneAdminSessionsJob`
+   every day at 03:30 (`APP_TIME_ZONE`) to delete expired admin sessions. Recurring tasks
+   run only while Solid Queue runs (step 5); without it, run
+   `bin/rails admin:prune_sessions` from your platform's scheduler instead. Expired
+   sessions never authenticate either way; pruning only keeps the table small.
 
 ---
 

@@ -42,8 +42,14 @@ module ApiResponses
       render_error("bad_request", "The request could not be understood.", status: :bad_request)
     end
 
+    # Logs only the exception class, request id and the app line that raised it:
+    # exception messages can contain user data (SQL values, emails, tokens).
     def render_internal_error(exception)
-      Rails.logger.error("[#{exception.class}] #{exception.message}")
+      app_dir = "#{Rails.root}/app/"
+      location = exception.backtrace&.find { |line| line.start_with?(app_dir) }
+      location = location&.delete_prefix("#{Rails.root}/")&.split(":in ")&.first
+      details = [ "request_id=#{request.request_id}", ("at #{location}" if location) ].compact.join(" ")
+      Rails.logger.error("Unhandled #{exception.class} (#{details})")
       render_error("internal_error", "Something went wrong. Please try again later.", status: :internal_server_error)
     end
 end

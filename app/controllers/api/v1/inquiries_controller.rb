@@ -37,13 +37,14 @@ module Api
           source.permit(*PERMITTED)
         end
 
-        # Honeypot field filled in, or the form was submitted implausibly fast.
+        # Honeypot field filled in, no valid started_at (the website always sends it;
+        # scripts that skip it are bots), or the form was submitted implausibly fast.
         # Bots get the same success response, but nothing is stored.
         def spam?
           return true if source[:website].present? || params[:website].present?
 
           started_at = (source[:started_at] || params[:started_at]).to_s
-          return false unless started_at.match?(/\A\d{10,16}\z/)
+          return true unless started_at.match?(/\A\d{10,16}\z/)
 
           elapsed = Time.current.to_f - (started_at.to_i / 1000.0)
           elapsed >= 0 && elapsed < MIN_FILL_SECONDS

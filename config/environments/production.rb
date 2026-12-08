@@ -24,8 +24,9 @@ Rails.application.configure do
   # Force all access to the app over SSL, use Strict-Transport-Security, and use secure cookies.
   config.force_ssl = true
 
-  # Skip http-to-https redirect for the default health check endpoint.
-  # config.ssl_options = { redirect: { exclude: ->(request) { request.path == "/up" } } }
+  # Skip http-to-https redirect for the health check endpoint, so load balancers and
+  # container platforms can probe it over plain HTTP.
+  config.ssl_options = { redirect: { exclude: ->(request) { request.path == "/up" } } }
 
   # Log to STDOUT with the current request id as a default log tag.
   config.log_tags = [ :request_id ]
@@ -43,6 +44,15 @@ Rails.application.configure do
   # Replace the default in-process memory cache store with a durable alternative.
   config.cache_store = :solid_cache_store
 
+  # Proxies whose X-Forwarded-For Rails may trust, in addition to Rails' defaults
+  # (loopback and private networks). Comma-separated IPs or CIDR ranges, e.g. the
+  # load balancer of your hosting platform. Leave empty if Rails sits directly on the
+  # internet or behind a proxy on a private network.
+  if ENV["TRUSTED_PROXIES"].present?
+    config.action_dispatch.trusted_proxies = ActionDispatch::RemoteIp::TRUSTED_PROXIES +
+      ENV["TRUSTED_PROXIES"].split(",").map(&:strip).reject(&:empty?).map { |range| IPAddr.new(range) }
+  end
+
   # Share rate-limit counters across all Puma processes via Solid Cache (Rails.cache).
   config.x.rate_limit_store = nil
 
@@ -55,7 +65,7 @@ Rails.application.configure do
   # and failures stay visible in Solid Queue. They never affect the API response.
   config.action_mailer.delivery_method = :smtp
   config.action_mailer.raise_delivery_errors = true
-  config.action_mailer.default_url_options = { host: ENV.fetch("APP_HOST", "example.com"), protocol: "https" }
+  config.action_mailer.default_url_options = { host: KilnHosts.primary, protocol: "https" }
   config.action_mailer.smtp_settings = KilnMail.smtp_settings
 
   # Enable locale fallbacks for I18n (makes lookups for any locale fall back to
@@ -68,12 +78,13 @@ Rails.application.configure do
   # Only use :id for inspections in production.
   config.active_record.attributes_for_inspect = [ :id ]
 
-  # Enable DNS rebinding protection and other `Host` header attacks.
-  # config.hosts = [
-  #   "example.com",     # Allow requests from example.com
-  #   /.*\.example\.com/ # Allow requests from subdomains like `www.example.com`
-  # ]
-  #
-  # Skip DNS rebinding protection for the default health check endpoint.
-  # config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
+  # DNS rebinding / Host header protection: only the public API host names in APP_HOST
+  # (comma-separated; ".example.com" also allows subdomains) are accepted. Requests
+  # for any other Host get 403. The app refuses to boot without APP_HOST.
+  app_hosts = KilnHosts.list
+  raise "APP_HOST must be set in production (public host name of the API)" if app_hosts.empty?
+
+  config.hosts = app_hosts
+  # The health check stays reachable by IP or internal host name.
+  config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
 end

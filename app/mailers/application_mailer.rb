@@ -10,6 +10,6 @@ class ApplicationMailer < ActionMailer::Base
     user = ENV["SMTP_USERNAME"].to_s.strip
     return "KILN Website <#{user}>" if user.match?(URI::MailTo::EMAIL_REGEXP)
 
-    "KILN Website <no-reply@#{ENV['APP_HOST'].presence || 'localhost'}>"
+    "KILN Website <no-reply@#{KilnHosts.primary || 'localhost'}>"
   end
 end

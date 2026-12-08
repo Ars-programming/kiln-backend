@@ -4,8 +4,17 @@ class InquiriesApiTest < ActionDispatch::IntegrationTest
   VALID = { name: "Jane Doe", email: "jane@example.com", service: "Website",
             message: "We would love a new website for our studio." }.freeze
 
+  # The website always sends started_at (when the form was shown); add a realistic one
+  # unless the test sets it explicitly.
+  def with_started_at(payload)
+    return payload.merge(inquiry: with_started_at(payload[:inquiry])) if payload.key?(:inquiry)
+    return payload if payload.key?(:started_at)
+
+    payload.merge(started_at: ((Time.current - 10.seconds).to_f * 1000).to_i)
+  end
+
   def submit(payload = VALID, headers: {})
-    post "/api/v1/inquiries", params: payload.to_json,
+    post "/api/v1/inquiries", params: with_started_at(payload).to_json,
          headers: { "Content-Type" => "application/json", "User-Agent" => "MinitestBrowser" }.merge(headers)
   end
 
@@ -49,8 +58,8 @@ class InquiriesApiTest < ActionDispatch::IntegrationTest
     assert_kind_of Array, error["details"]["email"]
   end
 
-  test "empty body returns 422" do
-    post "/api/v1/inquiries", params: "{}", headers: { "Content-Type" => "application/json" }
+  test "a submission with only started_at (all fields empty) returns 422" do
+    submit({})
     assert_response :unprocessable_content
     assert_equal "validation_failed", json["error"]["code"]
   end
@@ -74,6 +83,29 @@ class InquiriesApiTest < ActionDispatch::IntegrationTest
 
     old_ms = ((Time.current - 10.seconds).to_f * 1000).to_i
     assert_difference("Inquiry.count", 1) { submit(VALID.merge(started_at: old_ms)) }
+    assert_response :created
+  end
+
+  test "submissions without a valid started_at are treated as spam" do
+    [ nil, "", "yesterday", "12345", { "a" => 1 } ].each_with_index do |value, i|
+      assert_no_difference("Inquiry.count", "started_at=#{value.inspect}") do
+        submit(VALID.merge(started_at: value), headers: { "X-Forwarded-For" => "198.51.100.#{i + 1}" })
+      end
+      assert_response :created
+      assert_equal "received", json["data"]["status"]
+    end
+
+    assert_no_emails do
+      assert_no_difference("Inquiry.count") do
+        post "/api/v1/inquiries", params: VALID.to_json, headers: { "Content-Type" => "application/json" }
+      end
+    end
+    assert_response :created
+  end
+
+  test "an old started_at (form left open for hours) is still accepted" do
+    two_days_ago = ((Time.current - 2.days).to_f * 1000).to_i
+    assert_difference("Inquiry.count", 1) { submit(VALID.merge(started_at: two_days_ago)) }
     assert_response :created
   end
 

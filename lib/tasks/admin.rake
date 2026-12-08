@@ -18,9 +18,25 @@ namespace :admin do
     end
   end
 
+  desc "Set a new admin password (hidden prompt) and revoke that admin's sessions"
+  task :reset_password, [ :email ] => :environment do |_task, args|
+    revoked = AdminMaintenance.new.reset_password(args[:email])
+    puts "Password updated for #{args[:email].to_s.strip.downcase}. Revoked #{revoked} session(s)."
+  rescue AdminMaintenance::Error => e
+    abort e.message
+  end
+
+  desc "Log out an admin everywhere (admin:revoke_sessions[email]) or every admin (admin:revoke_sessions[all])"
+  task :revoke_sessions, [ :email ] => :environment do |_task, args|
+    revoked = AdminMaintenance.new.revoke_sessions(args[:email])
+    puts "Revoked #{revoked} session(s)."
+  rescue AdminMaintenance::Error => e
+    abort e.message
+  end
+
   desc "Delete expired admin sessions"
   task prune_sessions: :environment do
-    count = AdminSession.expired.delete_all
+    count = PruneAdminSessionsJob.perform_now
     puts "Deleted #{count} expired admin session(s)"
   end
 end

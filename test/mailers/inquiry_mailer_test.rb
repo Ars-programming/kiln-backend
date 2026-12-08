@@ -63,9 +63,25 @@ class InquiryMailerTest < ActionMailer::TestCase
     end
   end
 
-  test "falls back to a no-reply sender when MAIL_FROM is blank" do
-    with_env("ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test", "MAIL_FROM" => "", "APP_HOST" => "") do
+  test "falls back to a no-reply sender when MAIL_FROM and SMTP_USERNAME are blank" do
+    with_env("ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test", "MAIL_FROM" => "", "SMTP_USERNAME" => "", "APP_HOST" => "") do
       assert_equal [ "no-reply@localhost" ], InquiryMailer.new_inquiry(inquiry).from
     end
+  end
+
+  test "without MAIL_FROM the sender is the SMTP login (Gmail sends only from the signed-in account)" do
+    with_env("ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test", "MAIL_FROM" => "", "SMTP_USERNAME" => "studio@gmail.com") do
+      mail = InquiryMailer.new_inquiry(inquiry)
+      assert_equal [ "studio@gmail.com" ], mail.from
+      assert_equal [ "jane@example.com" ], mail.reply_to
+    end
+  end
+
+  test "smtp_test sends a plain-text check to the given address" do
+    mail = SystemMailer.smtp_test(to: "studio@kiln.test")
+    assert_emails(1) { mail.deliver_now }
+    assert_equal [ "studio@kiln.test" ], mail.to
+    assert_equal "KILN: test email", mail.subject
+    assert_includes mail.body.to_s, "bin/rails mail:test"
   end
 end

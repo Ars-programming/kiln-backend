@@ -26,8 +26,9 @@ Rails.application.configure do
   # Change to :null_store to avoid any caching.
   config.cache_store = :memory_store
 
-  # Don't care if the mailer can't send.
-  config.action_mailer.raise_delivery_errors = false
+  # Delivery errors are raised inside NotificationDeliveryJob, which retries them and
+  # then saves the message to tmp/mails/undelivered (they never reach the API response).
+  config.action_mailer.raise_delivery_errors = true
 
   # Make template changes take effect immediately.
   config.action_mailer.perform_caching = false
@@ -36,20 +37,10 @@ Rails.application.configure do
   config.action_mailer.default_url_options = { host: "localhost", port: 3000 }
 
   # Email: without SMTP_ADDRESS, emails are written to tmp/mails so you can open
-  # them locally. Set the SMTP_* variables in .env to send real email.
-  if ENV["SMTP_ADDRESS"].present?
+  # them locally. Set the SMTP_* variables in .env to send real email (e.g. Gmail).
+  if KilnMail.smtp_configured?
     config.action_mailer.delivery_method = :smtp
-    config.action_mailer.smtp_settings = {
-    address: ENV["SMTP_ADDRESS"],
-    port: ENV.fetch("SMTP_PORT", 587).to_i,
-    domain: ENV["SMTP_DOMAIN"].presence,
-    user_name: ENV["SMTP_USERNAME"].presence,
-    password: ENV["SMTP_PASSWORD"].presence,
-    authentication: (ENV.fetch("SMTP_AUTHENTICATION", "plain").presence&.to_sym if ENV["SMTP_USERNAME"].present?),
-    enable_starttls_auto: ENV.fetch("SMTP_ENABLE_STARTTLS", "true") == "true",
-    open_timeout: 10,
-    read_timeout: 10
-  }.compact
+    config.action_mailer.smtp_settings = KilnMail.smtp_settings
   else
     config.action_mailer.delivery_method = :file
     config.action_mailer.file_settings = { location: Rails.root.join("tmp/mails") }

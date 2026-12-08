@@ -1,6 +1,7 @@
 ENV["RAILS_ENV"] ||= "test"
 require_relative "../config/environment"
 require "rails/test_help"
+require_relative "support/mail_test_helpers"
 
 module ActiveSupport
   class TestCase
@@ -30,6 +31,7 @@ end
 module ActionDispatch
   class IntegrationTest
     include ActionMailer::TestHelper
+    include MailTestHelpers
 
     setup { RateLimited.store.clear }
 

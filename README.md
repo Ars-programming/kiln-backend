@@ -51,13 +51,16 @@ Main folders:
 | --- | --- |
 | `app/models` | `Inquiry`, `AdminUser`, `AdminSession` (validations, normalization, token handling) |
 | `app/controllers/api/v1` | Public `InquiriesController` |
-| `app/controllers/api/v1/admin` | `BaseController` (auth), `SessionsController`, `InquiriesController` |
+| `app/controllers/api/v1/admin` | `BaseController` (auth), `SessionsController`, `InquiriesController`, `StatsController` |
 | `app/controllers/concerns` | `ApiResponses` (JSON envelope + error handling), `RateLimited` |
-| `app/mailers`, `app/views/inquiry_mailer` | New-inquiry notification email (text + HTML) |
+| `app/mailers`, `app/views/inquiry_mailer` | New-inquiry notification email (text + HTML); `SystemMailer` for `mail:test` |
+| `app/jobs/notification_delivery_job.rb` | Background email delivery with retries and the local file fallback |
+| `config/kiln_mail.rb` | SMTP settings read from environment variables |
 | `config/initializers/cors.rb` | Strict CORS configuration |
 | `db/migrate`, `db/schema.rb` | Database schema |
 | `lib/tasks/admin.rake` | `admin:create`, `admin:prune_sessions` |
-| `test/` | Model, mailer and API (integration) tests |
+| `lib/tasks/mail.rake` | `mail:check`, `mail:test` |
+| `test/` | Model, mailer, job, task and API (integration) tests |
 
 ### Data model
 
@@ -154,13 +157,14 @@ in development and test only; in production set real environment variables.
 | `CORS_ALLOWED_ORIGINS` | production: yes | `http://localhost:3000` in dev/test | Comma-separated list of website origins allowed to call the API. The app refuses to boot in production without it. |
 | `ADMIN_SESSION_TTL_HOURS` | no | `12` | How long an admin login token is valid |
 | `ADMIN_NOTIFICATION_EMAIL` | no | (none) | Where new-inquiry emails go. Empty = no emails. |
-| `MAIL_FROM` | no | `KILN Website <no-reply@APP_HOST or localhost>` | Sender of notification emails |
-| `SMTP_ADDRESS` | production: yes | (none) | SMTP server. Empty in development = emails saved to `tmp/mails`. |
+| `MAIL_FROM` | no | `KILN Website <SMTP_USERNAME>` if that is an email, else `KILN Website <no-reply@APP_HOST or localhost>` | Sender of notification emails. With Gmail it must be your Gmail address (or a verified alias). |
+| `SMTP_ADDRESS` | production: yes | (none) | SMTP server, e.g. `smtp.gmail.com`. Empty in development = emails saved to `tmp/mails`. |
 | `SMTP_PORT` | no | `587` | SMTP port |
-| `SMTP_DOMAIN` | no | (none) | HELO domain |
-| `SMTP_USERNAME` / `SMTP_PASSWORD` | usually | (none) | SMTP login |
+| `SMTP_DOMAIN` | no | (none) | HELO domain, e.g. `gmail.com` |
+| `SMTP_USERNAME` / `SMTP_PASSWORD` | usually | (none) | SMTP login. Gmail: your full Gmail address and a 16-character **app password** (no spaces). |
 | `SMTP_AUTHENTICATION` | no | `plain` | `plain`, `login` or `cram_md5` (only used when a username is set) |
 | `SMTP_ENABLE_STARTTLS` | no | `true` | Use STARTTLS |
+| `MAIL_FILE_FALLBACK` | no | `true` in development, `false` elsewhere | Save emails that could not be delivered to `tmp/mails/undelivered` instead of failing the job |
 | `APP_HOST` | production | (none) | Public host name of the API, e.g. `api.example.com` |
 
 Production also needs `RAILS_MASTER_KEY` (or `SECRET_KEY_BASE`) and
@@ -381,6 +385,72 @@ Response `200 OK` (newest first):
 }
 ```
 
+### Admin: view one inquiry
+
+`GET /api/v1/admin/inquiries/:id` returns any inquiry, including archived ones.
+
+Response `200 OK`:
+
+```json
+{
+  "data": {
+    "id": 1, "name": "Jane Doe", "email": "jane@example.com", "phone": null,
+    "company": "Acme", "service": "Website", "budget": null,
+    "message": "We would like a new website for our studio.",
+    "status": "pending", "read_at": null, "archived_at": null,
+    "created_at": "2026-12-07T19:35:59.736Z", "updated_at": "2026-12-07T19:35:59.736Z"
+  }
+}
+```
+
+Errors:
+
+```json
+{ "error": { "code": "unauthorized", "message": "Authentication required." } }
+```
+(`401`, missing, invalid or expired token)
+
+```json
+{ "error": { "code": "not_found", "message": "The requested resource was not found." } }
+```
+(`404`, unknown id)
+
+Viewing an inquiry does not change its status; use `PATCH` below to mark it read.
+
+### Admin: dashboard statistics
+
+`GET /api/v1/admin/stats`
+
+Response `200 OK`:
+
+```json
+{
+  "data": {
+    "total": 42, "pending": 5, "read": 30, "archived": 7,
+    "today": 2, "last_7_days": 9,
+    "latest": [
+      {
+        "id": 42, "name": "Jane Doe", "email": "jane@example.com", "phone": null,
+        "company": "Acme", "service": "Website", "budget": null,
+        "message": "We would like a new website for our studio.",
+        "status": "pending", "read_at": null, "archived_at": null,
+        "created_at": "2026-12-08T06:12:03.120Z", "updated_at": "2026-12-08T06:12:03.120Z"
+      }
+    ]
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `total` | All inquiries, including archived |
+| `pending`, `read`, `archived` | Count per status (`pending` = unread) |
+| `today` | Received since midnight in `APP_TIME_ZONE` (default UTC), e.g. `Asia/Yerevan` |
+| `last_7_days` | Received in the last 7 × 24 hours |
+| `latest` | The 5 newest inquiries that are not archived, same shape as above |
+
+Without a valid token it returns `401` with the `unauthorized` error shown above.
+
 ### Admin: change an inquiry's status
 
 `PATCH /api/v1/admin/inquiries/:id`
@@ -426,9 +496,65 @@ When a real inquiry is saved, the API queues an email to `ADMIN_NOTIFICATION_EMA
 | Environment | Delivery |
 | --- | --- |
 | development, `SMTP_ADDRESS` empty | Written as files to `tmp/mails/` (open them with any text editor or mail client) |
-| development, `SMTP_*` set | Sent through your SMTP server |
-| test | Captured in memory |
-| production | SMTP. Errors are raised inside the background job and logged; Solid Queue keeps failed jobs. |
+| development, `SMTP_*` set | Sent through your SMTP server (e.g. Gmail) |
+| test | Captured in memory; no real email is ever sent |
+| production | SMTP. Failed deliveries raise inside the background job, so Solid Queue keeps them visible. |
+
+### Delivery, retries and the local fallback
+
+Emails are sent in the background by `NotificationDeliveryJob` (`app/jobs/`):
+
+- **Temporary problems** (timeouts, connection refused or reset, DNS errors, TLS errors,
+  "server busy") are retried 3 more times, after about 3 s, 18 s and 83 s.
+- **Permanent problems** (wrong app password, sender rejected...) are not retried.
+- If the email still cannot be delivered and `MAIL_FILE_FALLBACK` is on (default in
+  development), it is saved as an `.eml` file in `tmp/mails/undelivered/` and a warning
+  is logged. Otherwise the job fails (production) and stays visible in Solid Queue.
+- Log lines contain only the error class, the mailer, the inquiry id and the file name:
+  never SMTP credentials, server replies or the message text.
+- The inquiry is always saved first and always appears in the admin dashboard, whatever
+  happens to the email.
+
+### Sending real email with Gmail
+
+Gmail needs an **app password**; your normal Google password will not work.
+
+1. Turn on **2-Step Verification** for the Google account that will send the emails:
+   Google Account → Security → 2-Step Verification (https://myaccount.google.com/security).
+2. Create an app password: https://myaccount.google.com/apppasswords. Name it
+   `KILN backend` and click **Create**. Google shows a 16-character password once.
+3. Open `kiln-backend/.env` in a text editor (not in a chat or a shared screen) and set:
+
+   ```dotenv
+   ADMIN_NOTIFICATION_EMAIL=where-notifications-go@example.com
+   MAIL_FROM="KILN Website <your.account@gmail.com>"
+   SMTP_ADDRESS=smtp.gmail.com
+   SMTP_PORT=587
+   SMTP_DOMAIN=gmail.com
+   SMTP_USERNAME=your.account@gmail.com
+   SMTP_PASSWORD=the16characterapppassword
+   SMTP_AUTHENTICATION=plain
+   SMTP_ENABLE_STARTTLS=true
+   ```
+
+   Type the app password **without spaces**. `MAIL_FROM` must use the same Gmail address as
+   `SMTP_USERNAME` (or an alias verified in Gmail's "Send mail as" settings); otherwise
+   Gmail replaces the sender. Replies still go to the visitor, because every notification
+   has `Reply-To` set to the visitor's address.
+4. Restart the backend (`Ctrl+C`, then `bin/rails server`).
+5. Check and test:
+
+   ```bash
+   bin/rails mail:check   # shows true/false for each setting, never the values
+   bin/rails mail:test    # sends one test email to ADMIN_NOTIFICATION_EMAIL
+   ```
+
+   `mail:test` prints `Delivered` or the error type with a hint (for example
+   "authentication failed": re-check the app password).
+
+Gmail allows about 500 emails per day from a personal account, which is plenty for
+contact-form notifications. To revoke access, delete the app password at
+https://myaccount.google.com/apppasswords; nothing else in your account changes.
 
 ---
 
@@ -536,6 +662,15 @@ be listed in `CORS_ALLOWED_ORIGINS`. `http://127.0.0.1:3000` is a different orig
 **The form says "You have sent several messages in a short time"**
 That's the rate limit (5 inquiries per 10 minutes per IP). Wait, or restart the backend
 in development to reset the in-memory counters.
+
+**Gmail: "authentication failed" from `bin/rails mail:test`**
+Use an app password (not your Google password), typed without spaces, and make sure
+2-Step Verification is on. `bin/rails mail:check` shows whether the password contains
+spaces. After changing `.env`, restart the backend.
+
+**Emails show up in `tmp/mails/undelivered`**
+They could not be delivered (see the warning in `log/development.log` for the error type).
+Fix the SMTP settings; the files can be opened with any mail client.
 
 **No email file appears in `tmp/mails`**
 Check that `ADMIN_NOTIFICATION_EMAIL` is set in `.env` and restart the backend. The log

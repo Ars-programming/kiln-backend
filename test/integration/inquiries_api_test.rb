@@ -131,6 +131,19 @@ class InquiriesApiTest < ActionDispatch::IntegrationTest
     InquiryMailer.singleton_class.remove_method(:new_inquiry)
   end
 
+  test "an SMTP failure while delivering still returns 201 and saves the inquiry" do
+    with_env("ADMIN_NOTIFICATION_EMAIL" => "studio@kiln.test") do
+      with_mail_fallback(false) do
+        with_failing_delivery(error: Net::SMTPAuthenticationError.new("535 auth failed")) do
+          assert_difference("Inquiry.count", 1) { perform_enqueued_jobs { submit } }
+        end
+      end
+    end
+    assert_response :created
+    assert_equal "received", json["data"]["status"]
+    assert_equal 1, FailingDelivery.calls
+  end
+
   test "CORS allows the configured frontend origin only" do
     submit(VALID, headers: { "Origin" => "http://localhost:3000" })
     assert_equal "http://localhost:3000", response.headers["Access-Control-Allow-Origin"]

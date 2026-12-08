@@ -51,22 +51,12 @@ Rails.application.configure do
   config.solid_queue.connects_to = { database: { writing: :queue } }
 
   # Email via SMTP, configured only through environment variables (see .env.example).
-  # Delivery errors raise inside the background job (logged by Active Job and
-  # kept by Solid Queue); they never affect the API response.
+  # Delivery errors raise inside NotificationDeliveryJob: temporary ones are retried,
+  # and failures stay visible in Solid Queue. They never affect the API response.
   config.action_mailer.delivery_method = :smtp
   config.action_mailer.raise_delivery_errors = true
   config.action_mailer.default_url_options = { host: ENV.fetch("APP_HOST", "example.com"), protocol: "https" }
-  config.action_mailer.smtp_settings = {
-    address: ENV["SMTP_ADDRESS"],
-    port: ENV.fetch("SMTP_PORT", 587).to_i,
-    domain: ENV["SMTP_DOMAIN"].presence,
-    user_name: ENV["SMTP_USERNAME"].presence,
-    password: ENV["SMTP_PASSWORD"].presence,
-    authentication: (ENV.fetch("SMTP_AUTHENTICATION", "plain").presence&.to_sym if ENV["SMTP_USERNAME"].present?),
-    enable_starttls_auto: ENV.fetch("SMTP_ENABLE_STARTTLS", "true") == "true",
-    open_timeout: 10,
-    read_timeout: 10
-  }.compact
+  config.action_mailer.smtp_settings = KilnMail.smtp_settings
 
   # Enable locale fallbacks for I18n (makes lookups for any locale fall back to
   # the I18n.default_locale when a translation cannot be found).

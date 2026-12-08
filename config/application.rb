@@ -1,4 +1,5 @@
 require_relative "boot"
+require_relative "kiln_mail"
 
 require "rails"
 # Pick the frameworks you want:
@@ -48,5 +49,12 @@ module KilnBackend
     # Development and test use a null cache store, so rate limits get their own
     # in-process store there. Production overrides this to use Rails.cache.
     config.x.rate_limit_store = ActiveSupport::Cache::MemoryStore.new(size: 16.megabytes)
+
+    # Notification emails go through NotificationDeliveryJob, which retries temporary
+    # SMTP/network errors and, when this fallback is on, saves undeliverable messages
+    # as .eml files in tmp/mails/undelivered instead of failing. On by default only in
+    # development; override with MAIL_FILE_FALLBACK=true/false.
+    config.action_mailer.delivery_job = "NotificationDeliveryJob"
+    config.x.mail_file_fallback = KilnMail.flag(ENV["MAIL_FILE_FALLBACK"], default: Rails.env.development?)
   end
 end

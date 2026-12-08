@@ -41,6 +41,9 @@ module KilnBackend
     # Skip views, helpers and assets when generating a new resource.
     config.api_only = true
 
+    # Time zone used for "today" in admin statistics. Timestamps are stored in UTC.
+    config.time_zone = ENV.fetch("APP_TIME_ZONE", "UTC")
+
     # Counter store for Rails 8 `rate_limit` (see app/controllers/concerns/rate_limited.rb).
     # Development and test use a null cache store, so rate limits get their own
     # in-process store there. Production overrides this to use Rails.cache.

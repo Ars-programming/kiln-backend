@@ -32,6 +32,11 @@ module Api
                               total_pages: (total.to_f / per_page).ceil })
         end
 
+        # GET /api/v1/admin/inquiries/:id
+        def show
+          render_data(Inquiry.find(params[:id]).admin_json)
+        end
+
         # PATCH /api/v1/admin/inquiries/:id   { "status": "read" }
         def update
           inquiry = Inquiry.find(params[:id])

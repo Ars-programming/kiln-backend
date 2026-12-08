@@ -4,7 +4,7 @@ module Api
     class InquiriesController < ApplicationController
       MAX_BODY_BYTES = 64.kilobytes
       MIN_FILL_SECONDS = 3
-      PERMITTED = %i[name email phone company service budget message].freeze
+      PERMITTED = %i[name email phone company service budget message].freeze # turnstile_token is read separately
 
       json_rate_limit to: 5, within: 10.minutes, name: "inquiries-short", only: :create
       json_rate_limit to: 20, within: 1.day, name: "inquiries-daily", only: :create
@@ -17,6 +17,11 @@ module Api
         inquiry = Inquiry.new(inquiry_params)
         inquiry.ip_address = request.remote_ip.to_s.first(45)
         inquiry.user_agent = request.user_agent.to_s.first(500).presence
+
+        # Field errors first, so a visitor fixing a typo does not have to solve the
+        # challenge again; then the bot check; nothing is saved unless both pass.
+        return render_validation_errors(inquiry) unless inquiry.valid?
+        return unless human_verified?
 
         if inquiry.save
           notify_admin(inquiry)
@@ -48,6 +53,26 @@ module Api
 
           elapsed = Time.current.to_f - (started_at.to_i / 1000.0)
           elapsed >= 0 && elapsed < MIN_FILL_SECONDS
+        end
+
+        # Cloudflare Turnstile, when configured (always in production). Fails closed:
+        # if Cloudflare cannot be reached the inquiry is rejected, not saved unchecked.
+        def human_verified?
+          verifier = TurnstileVerifier.from_config
+          return true unless verifier.enabled?
+
+          token = source[:turnstile_token] || params[:turnstile_token]
+          result = verifier.verify(token.is_a?(String) ? token : nil, remote_ip: request.remote_ip)
+          return true if result.ok?
+
+          if result.unavailable?
+            render_error("verification_unavailable", "The security check could not be completed. Please try again in a moment.",
+                         status: :service_unavailable)
+          else
+            render_error("verification_failed", "Please complete the security check and try again.",
+                         status: :unprocessable_content)
+          end
+          false
         end
 
         # Email is sent in the background. A failure to enqueue must never

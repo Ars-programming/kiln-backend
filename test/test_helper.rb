@@ -2,6 +2,11 @@ ENV["RAILS_ENV"] ||= "test"
 require_relative "../config/environment"
 require "rails/test_help"
 require_relative "support/mail_test_helpers"
+require_relative "support/turnstile_test_helpers"
+
+# Safety net: tests must never reach Cloudflare. Tests that need Turnstile install
+# a fake transport with TurnstileTestHelpers#with_turnstile.
+TurnstileVerifier.transport = ->(_form) { raise "Real Cloudflare Siteverify call attempted in tests" }
 
 module ActiveSupport
   class TestCase

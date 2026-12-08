@@ -22,12 +22,13 @@ class ProductionHostsTest < ActiveSupport::TestCase
     )
   RUBY
 
-  def boot_production(app_host)
+  def boot_production(app_host, extra_env = {})
     env = {
       "RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1",
       "CORS_ALLOWED_ORIGINS" => "https://kiln.test", "APP_HOST" => app_host,
-      "RAILS_LOG_LEVEL" => "fatal", "TRUSTED_PROXIES" => nil
-    }
+      "RAILS_LOG_LEVEL" => "fatal", "TRUSTED_PROXIES" => nil,
+      "TURNSTILE_SECRET_KEY" => "not-a-real-secret-for-boot-test", "TURNSTILE_EXPECTED_HOSTNAMES" => nil
+    }.merge(extra_env)
     Open3.capture3(env, RbConfig.ruby, "-e", PROBE, chdir: Rails.root.to_s)
   end
 
@@ -52,6 +53,48 @@ class ProductionHostsTest < ActiveSupport::TestCase
     assert_equal 403, result["foreign_api"]
     assert_equal 403, result["foreign_subdomain_api"]
     assert_equal 200, result["foreign_up"], "health check must work by IP over plain HTTP"
+  end
+
+  test "production refuses to boot without a real Turnstile secret key" do
+    { nil => "TURNSTILE_SECRET_KEY must be set in production",
+      "" => "TURNSTILE_SECRET_KEY must be set in production",
+      "1x0000000000000000000000000000000AA" => "is a Cloudflare test key" }.each do |secret, message|
+      _out, err, status = boot_production("api.kiln.test", "TURNSTILE_SECRET_KEY" => secret)
+      assert_not status.success?, "booted with TURNSTILE_SECRET_KEY=#{secret.inspect}"
+      assert_includes err, message
+    end
+  end
+
+  test "production expects Turnstile tokens from the website hosts in CORS_ALLOWED_ORIGINS" do
+    probe = 'require File.expand_path("config/environment", Dir.pwd); puts Rails.configuration.x.turnstile.expected_hostnames.join(",")'
+    env = { "RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test",
+            "CORS_ALLOWED_ORIGINS" => "https://kiln.test, https://www.kiln.test", "RAILS_LOG_LEVEL" => "fatal",
+            "TURNSTILE_SECRET_KEY" => "not-a-real-secret-for-boot-test", "TURNSTILE_EXPECTED_HOSTNAMES" => nil }
+    out, err, status = Open3.capture3(env, RbConfig.ruby, "-e", probe, chdir: Rails.root.to_s)
+    assert status.success?, err.lines.first(3).join
+    assert_equal "kiln.test,www.kiln.test", out.lines.last.strip
+
+    out, _err, _status = Open3.capture3(env.merge("TURNSTILE_EXPECTED_HOSTNAMES" => "Kiln.Test"), RbConfig.ruby, "-e", probe,
+                                        chdir: Rails.root.to_s)
+    assert_equal "kiln.test", out.lines.last.strip
+  end
+
+  test "a missing action is tolerated only outside production with an explicit Cloudflare test secret" do
+    probe = 'require File.expand_path("config/environment", Dir.pwd); p Rails.configuration.x.turnstile.allow_missing_action'
+    base = { "SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test", "CORS_ALLOWED_ORIGINS" => "https://kiln.test",
+             "RAILS_LOG_LEVEL" => "fatal", "TURNSTILE_EXPECTED_HOSTNAMES" => nil }
+    allowed = lambda do |rails_env, secret|
+      out, err, status = Open3.capture3(base.merge("RAILS_ENV" => rails_env, "TURNSTILE_SECRET_KEY" => secret),
+                                        RbConfig.ruby, "-e", probe, chdir: Rails.root.to_s)
+      assert status.success?, "#{rails_env} boot failed: #{err.lines.first(3).join}"
+      out.lines.last.strip
+    end
+
+    assert_equal "true", allowed.call("development", "1x0000000000000000000000000000000AA")
+    assert_equal "true", allowed.call("development", " 2x0000000000000000000000000000000AA ")
+    assert_equal "false", allowed.call("development", "not-a-real-secret-for-boot-test")
+    assert_equal "false", allowed.call("development", nil)
+    assert_equal "false", allowed.call("production", "not-a-real-secret-for-boot-test")
   end
 
   test "production refuses to boot without APP_HOST" do

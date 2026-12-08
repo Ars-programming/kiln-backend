@@ -171,6 +171,8 @@ in development and test only; in production set real environment variables.
 | `MAIL_FILE_FALLBACK` | no | `true` in development, `false` elsewhere | Save emails that could not be delivered to `tmp/mails/undelivered` instead of failing the job |
 | `APP_HOST` | production: yes | (none) | Public host name(s) of the API, comma-separated, e.g. `api.example.com`. Production accepts only these `Host` headers (others get 403; `/up` is exempt) and refuses to boot without it. A leading dot (`.example.com`) also allows subdomains. |
 | `TRUSTED_PROXIES` | no | (none) | Production: extra proxy IPs/CIDR ranges (comma-separated) whose `X-Forwarded-For` Rails trusts, on top of loopback and private networks |
+| `TURNSTILE_SECRET_KEY` | production: yes | (none) | Secret key of your Cloudflare Turnstile widget. When set, every contact form submission needs a valid Turnstile token. Production refuses to boot without it or with a Cloudflare test key. Server-only, never send it to the website. |
+| `TURNSTILE_EXPECTED_HOSTNAMES` | no | hosts of `CORS_ALLOWED_ORIGINS` | Comma-separated website hostnames that Turnstile tokens may come from (others are rejected). For local tests with Cloudflare's test keys use `example.com`. |
 
 Production also needs `RAILS_MASTER_KEY` (or `SECRET_KEY_BASE`) and
 `KILN_BACKEND_DATABASE_PASSWORD` (see [Production deployment](#production-deployment)).
@@ -228,8 +230,13 @@ The command asks for the new password twice with typing hidden (it is never acce
 as an argument or environment variable, so it stays out of shell history). It must be at
 least 12 characters. In one step it saves the password, logs that admin out on every
 device and clears any failed-login lockout for the account. In Git Bash, typing can only
-be hidden when the command runs in a real console: prefix it with `winpty` or run it from
-PowerShell (the command warns you otherwise).
+be hidden when the command runs in a real console. Run it through `winpty ruby` (winpty
+needs the Ruby executable, not the `bin/rails` script), or run `ruby bin/rails ...` from
+PowerShell. The command warns you if typing cannot be hidden.
+
+```bash
+winpty ruby bin/rails "admin:reset_password[you@example.com]"
+```
 
 To log an admin out everywhere without changing the password (for example after a lost
 laptop), or to log out every admin:
@@ -336,6 +343,7 @@ Error:
 | `budget` | optional, max 50 |
 | `website` | honeypot: must be empty (bots fill it in) |
 | `started_at` | required for the inquiry to be stored: milliseconds since epoch when the form was shown. Missing or malformed values are treated as spam (silent `201`, nothing stored). |
+| `turnstile_token` | Cloudflare Turnstile token from the website widget. Required whenever `TURNSTILE_SECRET_KEY` is set (always in production). |
 
 The fields may also be nested under `"inquiry": { ... }`. Any other field (for example
 `status`) is ignored.
@@ -349,6 +357,25 @@ Response `201 Created`:
 Submissions that fill the honeypot, have no valid `started_at`, or arrive less than
 3 seconds after `started_at` get the same `201` response but are not stored. Rate limits: 5 per 10 minutes and 20 per
 day per IP address.
+
+**Cloudflare Turnstile.** When `TURNSTILE_SECRET_KEY` is set, every submission must carry a
+`turnstile_token`, which Rails verifies with Cloudflare's Siteverify API before saving.
+Order of checks: rate limit → body size → honeypot/`started_at` (silent `201`) → field
+validation (`422 validation_failed`, the token is not used up) → Turnstile → save and
+notify. Turnstile errors:
+
+| HTTP | `code` | When |
+| --- | --- | --- |
+| 422 | `verification_failed` | Token missing, invalid, expired, already used (by Cloudflare or this API), from another hostname, or for an action other than exactly `contact` (a missing action is also rejected) |
+| 503 | `verification_unavailable` | Cloudflare could not be reached or answered with an error (timeout 5 s). The inquiry is **not** saved (fail closed). |
+
+Every token must carry exactly the action `contact` (set by the website widget); a wrong or
+missing action is rejected. The single exception: outside production, with one of Cloudflare's
+test secrets explicitly configured (its answers never contain an action), a missing action is
+accepted. Production refuses to boot with a test secret, so it is always strict.
+
+The visitor only sees a generic message; Cloudflare's answer and the secret key are never
+returned or logged (logs show only a reason code such as `timeout-or-duplicate`).
 
 ### Admin: log in
 
@@ -610,7 +637,8 @@ https://myaccount.google.com/apppasswords; nothing else in your account changes.
   10 failures / 15 min per account (keyed by a SHA-256 of the email); admin
   API 300 / 5 min per token. Counters are kept in memory in development and in Solid
   Cache in production (shared between processes).
-- **Spam protection:** honeypot field, minimum fill time, link limit.
+- **Spam protection:** Cloudflare Turnstile (verified server-side, fail closed, each token
+  used once, hostname and action checked), honeypot field, minimum fill time, link limit.
 - **Input handling:** strong parameters (allow-list), whitespace and control characters
   stripped, emails lowercased, length/format validation plus database constraints, LIKE
   wildcards escaped in search, bound SQL parameters.
@@ -657,6 +685,9 @@ This repository includes the Rails-generated `Dockerfile`. The image listens on 
    - `RAILS_MASTER_KEY` (content of `config/master.key`; keep it secret)
    - `DB_HOST`, `DB_PORT`, `KILN_BACKEND_DATABASE_PASSWORD`
    - `CORS_ALLOWED_ORIGINS=https://your-website.example`
+   - `TURNSTILE_SECRET_KEY` (secret key of your Turnstile widget; required, the app refuses
+     to boot without it or with a Cloudflare test key). Optionally
+     `TURNSTILE_EXPECTED_HOSTNAMES` if the website hostnames differ from `CORS_ALLOWED_ORIGINS`.
    - `APP_HOST=api.your-website.example` (required: the exact host name clients use;
      requests for other hosts are rejected with 403)
    - `ADMIN_NOTIFICATION_EMAIL`, `MAIL_FROM`, `SMTP_ADDRESS`, `SMTP_PORT`,

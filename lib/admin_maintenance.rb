@@ -48,7 +48,7 @@ class AdminMaintenance
       unless @input.tty? || @warned_visible
         @warned_visible = true
         @output.puts "Note: input is not an interactive console, so typing cannot be hidden. " \
-                     "In Git Bash, prefix the command with winpty, or run it from PowerShell."
+                     "In Git Bash, run: winpty ruby bin/rails \"admin:reset_password[...]\" (or use PowerShell)."
       end
       @output.print(label)
       @output.flush

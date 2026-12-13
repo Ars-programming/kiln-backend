@@ -15,6 +15,10 @@ module ActiveSupport
     # would interfere with each other's limits.
     parallelize(workers: 1)
 
+    # Every test starts with an empty shared store, so rate-limit counters and spent
+    # Turnstile tokens from one test can never leak into another (order-independent).
+    setup { RateLimited.store.clear }
+
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.
     fixtures :all
 
@@ -44,8 +48,6 @@ module ActionDispatch
   class IntegrationTest
     include ActionMailer::TestHelper
     include MailTestHelpers
-
-    setup { RateLimited.store.clear }
 
     def json
       JSON.parse(response.body)

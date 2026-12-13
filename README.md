@@ -753,13 +753,14 @@ This repository includes the Rails-generated `Dockerfile`. The image listens on 
 `PORT` themselves override it. A typical deployment:
 
 1. **Ruby 4.0.10 or later** (see [Security](#security)).
-2. **PostgreSQL** with a role `kiln_backend` and three databases:
-   `kiln_backend_production`, `kiln_backend_production_cache`,
-   `kiln_backend_production_queue` (see `config/database.yml`).
+2. **PostgreSQL**: one database. The Solid Cache and Solid Queue tables live in it too.
+   Either set `DATABASE_URL` (hosted databases such as Neon), or use a role `kiln_backend`
+   and a database `kiln_backend_production` (see `config/database.yml`).
 3. **Environment variables** (set in your hosting provider, never in files in the repo):
    - `RAILS_ENV=production`
-   - `RAILS_MASTER_KEY` (content of `config/master.key`; keep it secret)
-   - `DB_HOST`, `DB_PORT`, `KILN_BACKEND_DATABASE_PASSWORD`
+   - `SECRET_KEY_BASE` (generate with `bin/rails secret`) or `RAILS_MASTER_KEY` (content
+     of `config/master.key`); keep either secret
+   - `DATABASE_URL`, or `DB_HOST`, `DB_PORT`, `KILN_BACKEND_DATABASE_PASSWORD`
    - `CORS_ALLOWED_ORIGINS=https://your-website.example`
    - `TURNSTILE_SECRET_KEY` (secret key of your Turnstile widget; required, the app refuses
      to boot without it or with a Cloudflare test key). Optionally
@@ -769,13 +770,14 @@ This repository includes the Rails-generated `Dockerfile`. The image listens on 
    - `ADMIN_NOTIFICATION_EMAIL`, `MAIL_FROM`, `SMTP_ADDRESS`, `SMTP_PORT`,
      `SMTP_USERNAME`, `SMTP_PASSWORD` (and the other `SMTP_*` settings if needed). The app
      refuses to boot without `ADMIN_NOTIFICATION_EMAIL` and `SMTP_ADDRESS`, or with only
-     one of `SMTP_USERNAME` / `SMTP_PASSWORD`; the error names the missing settings.
+     one of `SMTP_USERNAME` / `SMTP_PASSWORD`; the error names the missing settings. To run
+     without email on purpose, set `MAIL_DELIVERY_DISABLED=true` (inquiries are still saved).
    - Behind Cloudflare: `TRUST_CLOUDFLARE_PROXIES=true` (and `TRUSTED_PROXIES` for any other
      proxy in front of the API, e.g. a load balancer with a public address).
    - optionally `ADMIN_SESSION_TTL_HOURS`, `RAILS_LOG_LEVEL`
 4. **Prepare the databases** on each deploy: `bin/rails db:prepare`.
 5. **Background jobs** (email): either run `bin/jobs` as a separate process, or set
-   `SOLID_QUEUE_IN_PUMA=true` to run Solid Queue inside the web server.
+   `SOLID_QUEUE_IN_PUMA=true` to run Solid Queue as threads inside the web server.
 6. **HTTPS:** serve the API only over HTTPS behind your host's TLS proxy, and set the
    frontend's `NEXT_PUBLIC_API_URL` to the HTTPS address.
 7. **Create the first admin** on the server with `bin/rails admin:create` (see above).
@@ -784,6 +786,21 @@ This repository includes the Rails-generated `Dockerfile`. The image listens on 
    run only while Solid Queue runs (step 5); without it, run
    `bin/rails admin:prune_sessions` from your platform's scheduler instead. Expired
    sessions never authenticate either way; pruning only keeps the table small.
+
+### Free hosting: Render + Neon
+
+`render.yaml` describes the API as one free Render web service built from the `Dockerfile`,
+with a free [Neon](https://neon.com) PostgreSQL database (`DATABASE_URL`, including
+`sslmode=require`). Jobs run inside the web process (`SOLID_QUEUE_IN_PUMA=true`), and
+`bin/docker-entrypoint` runs `db:prepare` on every start. Things to know about the free plan:
+
+- The service sleeps after 15 minutes without requests; the next request takes about a minute.
+- Outbound SMTP on ports 25, 465 and 587 is blocked: use a provider that accepts port 2525
+  (e.g. Brevo, `SMTP_PORT=2525`), or set `MAIL_DELIVERY_DISABLED=true`.
+- There is no shell. Create the first admin from your own computer against the hosted
+  database: `DATABASE_URL='<Neon connection string>' bin/rails admin:create` (with the
+  `ADMIN_*` variables from [Creating an admin account](#creating-an-admin-account)), then
+  clear your shell history.
 
 ---
 

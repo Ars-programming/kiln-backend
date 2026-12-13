@@ -1,0 +1,52 @@
+# Render Blueprint: the KILN API as one free web service (Docker), using an external
+# PostgreSQL database such as Neon. Secrets are never stored here: entries with
+# `sync: false` are asked for in the Render dashboard when the Blueprint is created.
+# See README.md, "Production deployment".
+services:
+  - type: web
+    name: kiln-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /up
+    autoDeploy: true
+    envVars:
+      # Database (single database; db:prepare runs on every start, see bin/docker-entrypoint)
+      - key: DATABASE_URL
+        sync: false
+      - key: SECRET_KEY_BASE
+        generateValue: true
+      # Background jobs (emails, cleanup) run inside the web process: no separate worker
+      - key: SOLID_QUEUE_IN_PUMA
+        value: "true"
+      - key: RAILS_MAX_THREADS
+        value: "3"
+      # Public host name of this API, e.g. kiln-api.onrender.com
+      - key: APP_HOST
+        sync: false
+      # The website's address, e.g. https://kiln-studio.vercel.app
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
+        sync: false
+      # Render's edge network runs on Cloudflare: trust only Cloudflare's published ranges
+      - key: TRUST_CLOUDFLARE_PROXIES
+        value: "true"
+      # Email. Render's free plan blocks ports 25/465/587, so use a provider that accepts
+      # port 2525 (e.g. Brevo), or set MAIL_DELIVERY_DISABLED=true to run without email.
+      - key: ADMIN_NOTIFICATION_EMAIL
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: SMTP_ADDRESS
+        sync: false
+      - key: SMTP_PORT
+        value: "2525"
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: MAIL_DELIVERY_DISABLED
+        value: "false"

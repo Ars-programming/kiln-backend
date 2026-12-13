@@ -54,6 +54,16 @@ class KilnMailTest < ActiveSupport::TestCase
                  KilnMail.production_errors(GMAIL.merge("ADMIN_NOTIFICATION_EMAIL" => "a@kiln.test", "SMTP_USERNAME" => ""))
   end
 
+  test "MAIL_DELIVERY_DISABLED switches the email checks off only when set to a true value" do
+    assert KilnMail.delivery_disabled?({ "MAIL_DELIVERY_DISABLED" => "true" })
+    assert KilnMail.delivery_disabled?({ "MAIL_DELIVERY_DISABLED" => " 1 " })
+    assert_not KilnMail.delivery_disabled?({})
+    assert_not KilnMail.delivery_disabled?({ "MAIL_DELIVERY_DISABLED" => "false" })
+    assert_not KilnMail.delivery_disabled?({ "MAIL_DELIVERY_DISABLED" => "maybe" })
+    assert_empty KilnMail.production_errors({ "MAIL_DELIVERY_DISABLED" => "true" })
+    assert_not_empty KilnMail.production_errors({ "MAIL_DELIVERY_DISABLED" => "maybe" })
+  end
+
   test "flags" do
     assert KilnMail.flag("TRUE", default: false)
     assert_not KilnMail.flag("false", default: true)

@@ -82,6 +82,23 @@ class ProductionHostsTest < ActiveSupport::TestCase
     assert status.success?, "production boot with complete email settings failed: #{err.lines.first(3).join}"
   end
 
+  test "production boots without email only when MAIL_DELIVERY_DISABLED is set, and then sends nothing" do
+    probe = 'require File.expand_path("config/environment", Dir.pwd); p ActionMailer::Base.perform_deliveries'
+    env = PRODUCTION_BOOT_ENV.merge("RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test",
+            "CORS_ALLOWED_ORIGINS" => "https://kiln.test", "RAILS_LOG_LEVEL" => "fatal",
+            "TURNSTILE_SECRET_KEY" => "not-a-real-secret-for-boot-test", "TURNSTILE_EXPECTED_HOSTNAMES" => nil,
+            "ADMIN_NOTIFICATION_EMAIL" => nil, "SMTP_ADDRESS" => nil, "MAIL_DELIVERY_DISABLED" => "true")
+    out, err, status = Open3.capture3(env, RbConfig.ruby, "-e", probe, chdir: Rails.root.to_s)
+    assert status.success?, "production boot with MAIL_DELIVERY_DISABLED failed: #{err.lines.first(3).join}"
+    assert_equal "false", out.lines.last.strip
+
+    out, _err, status = Open3.capture3(PRODUCTION_BOOT_ENV.merge(env.slice("RAILS_ENV", "SECRET_KEY_BASE_DUMMY", "APP_HOST",
+                                         "CORS_ALLOWED_ORIGINS", "RAILS_LOG_LEVEL", "TURNSTILE_SECRET_KEY")),
+                                       RbConfig.ruby, "-e", probe, chdir: Rails.root.to_s)
+    assert status.success?
+    assert_equal "true", out.lines.last.strip, "with email configured, deliveries stay on"
+  end
+
   test "production expects Turnstile tokens from the website hosts in CORS_ALLOWED_ORIGINS" do
     probe = 'require File.expand_path("config/environment", Dir.pwd); puts Rails.configuration.x.turnstile.expected_hostnames.join(",")'
     env = PRODUCTION_BOOT_ENV.merge("RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1", "APP_HOST" => "api.kiln.test",

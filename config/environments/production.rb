@@ -58,8 +58,9 @@ Rails.application.configure do
   config.x.rate_limit_store = nil
 
   # Replace the default in-process and non-durable queuing backend for Active Job.
+  # Its tables live in the main database. Jobs run in a separate `bin/jobs` process, or
+  # inside the web server with SOLID_QUEUE_IN_PUMA=true (one service, e.g. a free host).
   config.active_job.queue_adapter = :solid_queue
-  config.solid_queue.connects_to = { database: { writing: :queue } }
 
   # Email via SMTP, configured only through environment variables (see .env.example).
   # Delivery errors raise inside NotificationDeliveryJob: temporary ones are retried,
@@ -70,6 +71,10 @@ Rails.application.configure do
   config.action_mailer.smtp_settings = KilnMail.smtp_settings
   mail_errors = KilnMail.production_errors
   raise "Email is not configured for production: #{mail_errors.join('; ')}" if mail_errors.any?
+  if KilnMail.delivery_disabled?
+    config.action_mailer.perform_deliveries = false
+    config.after_initialize { Rails.logger.warn("[Mail] MAIL_DELIVERY_DISABLED is set: no notification emails are sent") }
+  end
 
   # Enable locale fallbacks for I18n (makes lookups for any locale fall back to
   # the I18n.default_locale when a translation cannot be found).

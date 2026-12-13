@@ -35,7 +35,12 @@ port ENV.fetch("PORT", 3001)
 plugin :tmp_restart
 
 # Run the Solid Queue supervisor inside of Puma for single-server deployments.
-plugin :solid_queue if ENV["SOLID_QUEUE_IN_PUMA"]
+if ENV["SOLID_QUEUE_IN_PUMA"]
+  plugin :solid_queue
+  # Job workers run as threads inside Puma instead of a forked process: less memory on a
+  # small (free) host, and it also works on Windows, which cannot fork.
+  solid_queue_mode :async
+end
 
 # Specify the PID file. Defaults to tmp/pids/server.pid in development.
 # In other environments, only set the PID file if requested.

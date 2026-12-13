@@ -14,9 +14,18 @@ module KilnMail
     env["SMTP_ADDRESS"].to_s.strip.present?
   end
 
+  # MAIL_DELIVERY_DISABLED=true deliberately turns notification emails off (inquiries are
+  # still saved and visible in the admin panel). It must be set explicitly: a forgotten
+  # SMTP setting still stops a production boot instead of silently sending nothing.
+  def delivery_disabled?(env = ENV)
+    flag(env["MAIL_DELIVERY_DISABLED"], default: false)
+  end
+
   # Problems that stop a production boot, so a missing setting is found at deploy time
   # instead of new inquiries silently producing no email. Names only, never values.
   def production_errors(env = ENV)
+    return [] if delivery_disabled?(env)
+
     errors = []
     recipients = env["ADMIN_NOTIFICATION_EMAIL"].to_s.split(",").map(&:strip).reject(&:empty?)
     if recipients.empty?

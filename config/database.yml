@@ -88,17 +88,11 @@ test:
 # Read https://guides.rubyonrails.org/configuring.html#configuring-a-database
 # for a full overview on how database connection configuration can be specified.
 #
+# One database holds everything, including the Solid Cache and Solid Queue tables, so a
+# single hosted database (e.g. a free Neon database) is enough. On a hosting platform, set
+# DATABASE_URL (it overrides the values below); on your own server the values below apply.
 production:
-  primary: &primary_production
-    <<: *default
-    database: kiln_backend_production
-    username: kiln_backend
-    password: <%= ENV["KILN_BACKEND_DATABASE_PASSWORD"] %>
-  cache:
-    <<: *primary_production
-    database: kiln_backend_production_cache
-    migrations_paths: db/cache_migrate
-  queue:
-    <<: *primary_production
-    database: kiln_backend_production_queue
-    migrations_paths: db/queue_migrate
+  <<: *default
+  database: kiln_backend_production
+  username: kiln_backend
+  password: <%= ENV["KILN_BACKEND_DATABASE_PASSWORD"] %>

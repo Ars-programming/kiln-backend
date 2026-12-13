@@ -7,6 +7,7 @@ class AdminInquiriesApiTest < ActionDispatch::IntegrationTest
     [ :get, "/api/v1/admin/inquiries" ],
     [ :patch, "/api/v1/admin/inquiries/1" ],
     [ :get, "/api/v1/admin/inquiries/1" ],
+    [ :delete, "/api/v1/admin/inquiries/1" ],
     [ :get, "/api/v1/admin/stats" ]
   ].freeze
 
@@ -157,6 +158,32 @@ class AdminInquiriesApiTest < ActionDispatch::IntegrationTest
       utc = Time.use_zone("UTC") { stats.call }
       assert_equal 3, utc["today"] - before_utc["today"]
     end
+  end
+
+  test "deletes an inquiry permanently" do
+    inquiry = inquiries(:read_branding)
+    assert_difference("Inquiry.count", -1) do
+      delete "/api/v1/admin/inquiries/#{inquiry.id}", headers: auth_headers
+    end
+    assert_response :no_content
+    assert_empty response.body
+    assert_not Inquiry.exists?(inquiry.id)
+
+    get "/api/v1/admin/inquiries/#{inquiry.id}", headers: auth_headers
+    assert_response :not_found
+  end
+
+  test "deleting an unknown inquiry returns 404 and deletes nothing" do
+    assert_no_difference("Inquiry.count") { delete "/api/v1/admin/inquiries/0", headers: auth_headers }
+    assert_response :not_found
+    assert_equal "not_found", json["error"]["code"]
+  end
+
+  test "deleting without a valid token deletes nothing" do
+    assert_no_difference("Inquiry.count") do
+      delete "/api/v1/admin/inquiries/#{inquiries(:pending_website).id}", headers: auth_headers(EXPIRED_TOKEN)
+    end
+    assert_response :unauthorized
   end
 
   test "unknown inquiry returns 404" do

@@ -51,6 +51,15 @@ module Api
           inquiry.mark_status!(status)
           render_data(inquiry.admin_json)
         end
+
+        # DELETE /api/v1/admin/inquiries/:id   Permanent; archiving is the reversible option.
+        def destroy
+          inquiry = Inquiry.find(params[:id])
+          inquiry.destroy!
+          # Audit line without personal data: which admin removed which record.
+          Rails.logger.info("[admin] admin_user_id=#{current_admin.id} deleted inquiry_id=#{inquiry.id}")
+          head :no_content
+        end
       end
     end
   end

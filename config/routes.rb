@@ -9,7 +9,7 @@ Rails.application.routes.draw do
       namespace :admin do
         resource :session, only: %i[create show destroy]
         resource :stats, only: :show
-        resources :inquiries, only: %i[index show update]
+        resources :inquiries, only: %i[index show update destroy]
       end
     end
   end

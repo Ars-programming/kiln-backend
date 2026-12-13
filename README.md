@@ -1,10 +1,57 @@
 # KILN Backend
 
+[![CI](https://github.com/Ars-programming/kiln-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/Ars-programming/kiln-backend/actions/workflows/ci.yml)
+
 JSON REST API for the KILN studio website. It stores contact-form inquiries in
 PostgreSQL, emails the studio about each new inquiry, and gives authenticated
 administrators an API to review and manage inquiries.
 
 The website itself lives next to this folder in `../kiln-next` (Next.js 15).
+
+The admin panel of the KILN website, built on this API (sample data from `bin/rails demo:seed`):
+
+| Overview (`GET /api/v1/admin/stats`) | Inbox (`GET /api/v1/admin/inquiries`) |
+| --- | --- |
+| ![Admin overview with inquiry statistics](docs/screenshots/admin-dashboard.png) | ![Admin inbox with search, status tabs and actions](docs/screenshots/admin-inbox.png) |
+
+| Detail (`GET /api/v1/admin/inquiries/:id`) | Delete (`DELETE /api/v1/admin/inquiries/:id`) |
+| --- | --- |
+| ![One inquiry with contact details](docs/screenshots/admin-inquiry-detail.png) | ![Deleting asks for confirmation first](docs/screenshots/admin-delete-confirmation.png) |
+
+### At a glance
+
+- **Rails 8.1 API + PostgreSQL**, versioned REST endpoints under `/api/v1`, one JSON envelope for every response.
+- **Contact inquiries** validated, spam-filtered (honeypot, timing, Cloudflare Turnstile) and rate limited.
+- **Email notifications** sent by a background job; delivery problems never reach the visitor.
+- **Admin API**: token login, list/search/filter/paginate, read/unread, archive/restore, delete, statistics.
+- **183 automated tests**; RuboCop, Brakeman and bundler-audit run on every push (GitHub Actions).
+
+```mermaid
+flowchart LR
+  visitor([Visitor]) -->|contact form| web[Next.js website]
+  admin([Studio admin]) -->|admin pages| web
+  web -->|POST /api/v1/inquiries| api[Rails API]
+  web -->|Bearer token, server-side only| api
+  api --> db[(PostgreSQL)]
+  api -->|background job| mail[SMTP email to the studio]
+  web -. token check .-> turnstile[Cloudflare Turnstile]
+  api -. verifies token .-> turnstile
+```
+
+**Key decisions**
+
+- **Tokens are never stored in plain text.** Admin logins return a random token; only its
+  SHA-256 digest is saved, sessions expire, and every one can be revoked from the command line.
+- **Bots learn nothing.** Honeypot hits, impossible timings and future timestamps get the same
+  `201` as real visitors, but nothing is stored or emailed.
+- **The visitor never waits for email.** Notifications go through Active Job with retries; a
+  mail failure is logged, the inquiry is still saved.
+- **Client IPs are only trusted from known proxies**, so rate limits cannot be dodged with a
+  forged `X-Forwarded-For` or `Forwarded` header.
+- **Configuration fails fast.** Production refuses to boot with a missing or insecure setting
+  (hosts, CORS, Turnstile, email) and names the variable, never its value.
+- **Archive is reversible, delete is permanent.** The admin website asks for confirmation before
+  `DELETE`.
 
 ---
 
@@ -64,6 +111,8 @@ Main folders:
 | `lib/tasks/admin.rake` | `admin:create`, `admin:reset_password`, `admin:revoke_sessions`, `admin:prune_sessions` |
 | `lib/admin_maintenance.rb` | Hidden password prompt and session revocation used by the admin tasks |
 | `lib/tasks/mail.rake` | `mail:check`, `mail:test` |
+| `lib/tasks/demo.rake`, `lib/kiln_demo.rb` | `demo:seed`, `demo:clear`: fictional sample inquiries for demos (never in production) |
+| `config/kiln_proxies.rb` | Trusted proxies (`TRUSTED_PROXIES`, `TRUST_CLOUDFLARE_PROXIES`) and the middleware that drops forged client-IP headers |
 | `test/` | Model, mailer, job, task and API (integration) tests |
 
 ### Data model
@@ -202,6 +251,19 @@ machine, create the databases explicitly first (see [Troubleshooting](#troublesh
 bin/rails db:create
 bin/rails db:prepare
 ```
+
+### Sample data for demos
+
+To show the admin panel with realistic content, add 14 fictional inquiries (every address
+uses a reserved `.example` domain, so no real person is named or emailed):
+
+```bash
+bin/rails demo:seed   # adds the samples that are not there yet (safe to run twice)
+bin/rails demo:clear  # removes only those samples; other inquiries are kept
+```
+
+Both tasks refuse to run in production. They add rows to your development database, so skip
+them if you keep real test messages there that you do not want mixed with samples.
 
 ---
 
@@ -523,6 +585,14 @@ Without a valid token it returns `401` with the `unauthorized` error shown above
 `read` sets `read_at`, `archived` sets `archived_at`, and `pending` clears both (mark as
 unread). Returns `200` with the updated inquiry, `422` for an unknown status, `404` for an
 unknown id.
+
+### Admin: delete an inquiry
+
+`DELETE /api/v1/admin/inquiries/:id`
+
+Removes the inquiry permanently and returns `204 No Content` (`404` for an unknown id, `401`
+without a valid token). Archiving is the reversible alternative. The server log records which
+admin deleted which inquiry id, without personal data.
 
 ### Trying the admin API from Git Bash
 

@@ -8,6 +8,9 @@ administrators an API to review and manage inquiries.
 
 The website itself lives next to this folder in `../kiln-next` (Next.js 15).
 
+**Live:** website https://kiln-digital-studio.vercel.app · API https://kiln-studio-api.onrender.com/up
+(free Render plan with a Neon database; the API sleeps when idle and wakes in about a minute).
+
 The admin panel of the KILN website, built on this API (sample data from `bin/rails demo:seed`):
 
 | Overview (`GET /api/v1/admin/stats`) | Inbox (`GET /api/v1/admin/inquiries`) |
